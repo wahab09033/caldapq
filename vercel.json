@@ -38,5 +38,12 @@
       "source": "/((?!assets/|robots\\.txt|sitemap\\.xml).*)",
       "destination": "/index.html"
     }
-  ]
+  ],
+  "services": {
+    "web": {
+      "entrypoint": "apps/web",
+      "routePrefix": "/",
+      "framework": "vite"
+    }
+  }
 }
