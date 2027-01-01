@@ -41,7 +41,7 @@
   ],
   "services": {
     "web": {
-      "entrypoint": "apps/web",
+      "root": "apps/web",
       "framework": "vite"
     }
   }
