@@ -57,6 +57,13 @@ import {
   switchToXLayerNetwork,
 } from "../lib/wallet";
 import { CALDAPQ_DEPLOYMENTS } from "../lib/deployments";
+import {
+  deployImmutableVaultOnchain,
+  fetchHolderSbtStatus,
+  HolderSbtStatus,
+  linkVaultToSbtOnchain,
+  mintPQReadinessSbtOnchain,
+} from "../lib/onchainActions";
 
 export type DeskTab =
   | "overview"
@@ -145,6 +152,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const [vaultLookupInput, setVaultLookupInput] = useState("");
   const [liveVault, setLiveVault] = useState<LiveVaultState | null>(null);
   const [vaultLookupBusy, setVaultLookupBusy] = useState(false);
+
+  // ERC-5192 Quantum-Ready SBT & Onchain Vault Deploy state
+  const [sbtStatus, setSbtStatus] = useState<HolderSbtStatus | null>(null);
+  const [sbtBusy, setSbtBusy] = useState(false);
+  const [deployVaultBusy, setDeployVaultBusy] = useState(false);
+  const [lastOnchainTx, setLastOnchainTx] = useState<{ label: string; hash: string } | null>(null);
 
   // Registry live attestation lookup state
   const [attestationInput, setAttestationInput] = useState<string>("");
@@ -318,10 +331,11 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     }
   };
 
-  const handleInspectLiveVault = async () => {
+  const handleInspectLiveVault = async (overrideAddress?: string) => {
     setVaultLookupBusy(true);
     try {
-      const data = await fetchLiveVaultState(vaultLookupInput, chainId);
+      const targetAddr = overrideAddress ?? vaultLookupInput;
+      const data = await fetchLiveVaultState(targetAddr, chainId);
       setLiveVault(data);
       setLiveBlock(data.observedAtBlock);
       setPolicyVersion(BigInt(data.policyVersion));
@@ -378,10 +392,126 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     }
   };
 
+  const refreshHolderSbt = async (holderAddr: string, targetChain: 196 | 1952) => {
+    const sbtAddr = CALDAPQ_DEPLOYMENTS[targetChain].contracts.CaldaPQReadinessSBT;
+    if (!sbtAddr) {
+      setSbtStatus(null);
+      return;
+    }
+    try {
+      const status = await fetchHolderSbtStatus(sbtAddr, holderAddr, targetChain);
+      setSbtStatus(status);
+    } catch {
+      setSbtStatus(null);
+    }
+  };
+
+  const handleMintReadinessSbt = async () => {
+    const dep = CALDAPQ_DEPLOYMENTS[chainId];
+    if (!dep.contracts.CaldaPQReadinessSBT) {
+      pushToast(`CaldaPQReadinessSBT is not yet deployed on ${dep.networkName}.`);
+      return;
+    }
+    if (!mlCred || !slhCred) {
+      pushToast("Generate both ML-DSA-65 and SLH-DSA-128s keys in RAM first.");
+      return;
+    }
+    setSbtBusy(true);
+    try {
+      const res = await mintPQReadinessSbtOnchain({
+        sbtAddress: dep.contracts.CaldaPQReadinessSBT,
+        chainId,
+        mlCred,
+        slhCred,
+      });
+      setSbtStatus(res.status);
+      setLastOnchainTx({ label: "Mint Quantum-Ready SBT", hash: res.txHash });
+      addActivity(
+        "Minted ERC-5192 Quantum-Ready SBT",
+        `Token #${res.status.tokenId} verified via live ML-DSA + SLH-DSA precompiles · tx ${shortHex(res.txHash)}`,
+        "SBT Minted",
+        "emerald"
+      );
+      pushToast(`Minted Quantum-Ready SBT #${res.status.tokenId} on Chain ${chainId}!`);
+    } catch (err: any) {
+      pushToast(err?.shortMessage || err?.message || "SBT mint failed.");
+    } finally {
+      setSbtBusy(false);
+    }
+  };
+
+  const handleLinkVaultToSbt = async () => {
+    const dep = CALDAPQ_DEPLOYMENTS[chainId];
+    if (!dep.contracts.CaldaPQReadinessSBT || !liveVault) {
+      pushToast("Load or deploy your matching CaldaPQVault first.");
+      return;
+    }
+    setSbtBusy(true);
+    try {
+      const res = await linkVaultToSbtOnchain({
+        sbtAddress: dep.contracts.CaldaPQReadinessSBT,
+        vaultAddress: liveVault.vault as `0x${string}`,
+        chainId,
+      });
+      setSbtStatus(res.status);
+      setLastOnchainTx({ label: "Upgrade SBT to Vault Guardian", hash: res.txHash });
+      addActivity(
+        "Upgraded SBT to IMMUTABLE_VAULT_GUARDIAN",
+        `Linked vault ${shortHex(liveVault.vault)} · tx ${shortHex(res.txHash)}`,
+        "Guardian SBT",
+        "teal"
+      );
+      pushToast("SBT upgraded onchain to IMMUTABLE_VAULT_GUARDIAN!");
+    } catch (err: any) {
+      pushToast(err?.shortMessage || err?.message || "Vault link failed.");
+    } finally {
+      setSbtBusy(false);
+    }
+  };
+
+  const handleDeployVaultOnchain = async () => {
+    const dep = CALDAPQ_DEPLOYMENTS[chainId];
+    if (!dep.contracts.CaldaPQFactory) {
+      pushToast(`CaldaPQFactory is not yet deployed on ${dep.networkName}.`);
+      return;
+    }
+    if (!mlCred || !slhCred) {
+      pushToast("Generate both ML-DSA-65 and SLH-DSA-128s keys in RAM first.");
+      return;
+    }
+    setDeployVaultBusy(true);
+    try {
+      const res = await deployImmutableVaultOnchain({
+        factoryAddress: dep.contracts.CaldaPQFactory,
+        chainId,
+        mlCred,
+        slhCred,
+        dualThresholdOkb,
+        perTxLimitOkb,
+        periodLimitOkb,
+      });
+      setLastOnchainTx({ label: "Deploy Immutable CaldaPQVault", hash: res.txHash });
+      setVaultLookupInput(res.vaultAddress);
+      addActivity(
+        "Deployed Immutable CaldaPQVault Onchain",
+        `Vault ${shortHex(res.vaultAddress)} + OwnableAdapter ${shortHex(res.adapterAddress)} · tx ${shortHex(res.txHash)}`,
+        `Chain ${chainId}`,
+        "emerald"
+      );
+      pushToast(`Deployed live CaldaPQVault at ${shortHex(res.vaultAddress)}!`);
+      await handleInspectLiveVault(res.vaultAddress);
+    } catch (err: any) {
+      pushToast(err?.shortMessage || err?.message || "Vault deployment failed.");
+    } finally {
+      setDeployVaultBusy(false);
+    }
+  };
+
   const handleConnectWallet = async () => {
     try {
       const info = await connectGasPayerWallet();
       setWallet(info);
+      void refreshHolderSbt(info.address, chainId);
       pushToast(
         `${info.providerLabel} connected (${shortHex(info.address)}) as gas transport only.`
       );
@@ -405,6 +535,8 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       setAttestationResult(null);
       setProtocolReport(null);
       setSignedProof(null);
+      setSbtStatus(null);
+      setLastOnchainTx(null);
       setVaultState("ACTIVE");
       setPolicyVersion(1n);
       setNextNonce(0n);
@@ -412,6 +544,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     }
     setChainId(nextChain);
     if (wallet) {
+      void refreshHolderSbt(wallet.address, nextChain);
       try {
         await switchToXLayerNetwork(nextChain);
         setWallet((w) => (w ? { ...w, chainId: nextChain } : null));
@@ -1169,11 +1302,13 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
             <button
               type="button"
               className="btn btn-outline btn-sm"
-              title="Optional: EVM wallet pays OKB gas only for onchain writes. All 4D scans are 100% free and read-only."
+              title="Optional: OKX Wallet or any EVM wallet pays OKB gas only for onchain writes. All 4D scans are 100% free and read-only."
               onClick={() => void handleConnectWallet()}
             >
               <Wallet size={14} />
-              {wallet ? `${shortHex(wallet.address, 6, 4)} (Gas Relay)` : "Connect Wallet"}
+              {wallet
+                ? `${shortHex(wallet.address, 6, 4)} · ${wallet.providerLabel}`
+                : "Connect OKX Wallet"}
             </button>
           </div>
         </header>
@@ -2413,6 +2548,160 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Live Onchain Actions: ERC-5192 Quantum-Ready SBT + Immutable Vault Deploy */}
+                {(() => {
+                  const dep = CALDAPQ_DEPLOYMENTS[chainId];
+                  const canSbt = Boolean(dep.contracts.CaldaPQReadinessSBT);
+                  const canDeploy = Boolean(dep.contracts.CaldaPQFactory);
+                  return (
+                    <div className="glass-panel" style={{ padding: 22 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: 10,
+                          marginBottom: 14,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 16 }}>
+                            Onchain X Layer Actions · Official xlayer-pqc SDK &amp; OKX Wallet
+                          </div>
+                          <div className="field-desc">
+                            Broadcast real dual-PQ transactions on {dep.networkName}. OKX Wallet
+                            pays gas transport only while ML-DSA-65 + SLH-DSA-128s proofs verify
+                            natively on X Layer precompiles.
+                          </div>
+                        </div>
+                        <span className={canDeploy ? "badge badge-emerald" : "badge badge-copper"}>
+                          {canDeploy ? `Chain ${chainId} Live` : "Pending Mainnet Deploy"}
+                        </span>
+                      </div>
+
+                      <div className="desk-grid-2">
+                        {/* Card A: ERC-5192 Quantum-Ready SBT */}
+                        <div
+                          style={{
+                            padding: 16,
+                            borderRadius: 14,
+                            background: "rgba(255,255,255,0.74)",
+                            border: "1px solid var(--border)",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                            <strong style={{ fontSize: 14 }}>Quantum-Ready SBT (ERC-5192)</strong>
+                            <span className={sbtStatus?.tokenId ? "badge badge-emerald" : "badge badge-teal"}>
+                              {sbtStatus?.tokenId ? `Minted #${sbtStatus.tokenId}` : "Soulbound"}
+                            </span>
+                          </div>
+                          <p className="field-desc">
+                            Non-transferable proof that your wallet verified live ML-DSA-65 +
+                            SLH-DSA-128s signatures on X Layer native precompiles. Upgrades to{" "}
+                            <code className="mono">IMMUTABLE_VAULT_GUARDIAN</code> when linked to
+                            your CaldaPQVault.
+                          </p>
+                          {sbtStatus?.svgImageDataUrl && (
+                            <img
+                              src={sbtStatus.svgImageDataUrl}
+                              alt={`CaldaPQ Quantum-Ready SBT #${sbtStatus.tokenId}`}
+                              style={{
+                                width: "100%",
+                                maxWidth: 380,
+                                borderRadius: 12,
+                                border: "1px solid rgba(223,162,111,0.45)",
+                              }}
+                            />
+                          )}
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={!canSbt || sbtBusy || !mlCred || !slhCred || Boolean(sbtStatus?.tokenId)}
+                              onClick={() => void handleMintReadinessSbt()}
+                            >
+                              <ShieldCheck size={14} />
+                              {sbtBusy
+                                ? "Signing & Minting..."
+                                : sbtStatus?.tokenId
+                                  ? `SBT #${sbtStatus.tokenId} Active`
+                                  : "Mint PQ Readiness SBT"}
+                            </button>
+                            {sbtStatus?.tokenId &&
+                              sbtStatus.tier !== "IMMUTABLE_VAULT_GUARDIAN" &&
+                              liveVault && (
+                                <button
+                                  type="button"
+                                  className="btn btn-copper btn-sm"
+                                  disabled={sbtBusy}
+                                  onClick={() => void handleLinkVaultToSbt()}
+                                >
+                                  Upgrade SBT With Vault
+                                </button>
+                              )}
+                          </div>
+                        </div>
+
+                        {/* Card B: Deploy Immutable Vault Onchain */}
+                        <div
+                          style={{
+                            padding: 16,
+                            borderRadius: 14,
+                            background: "rgba(255,255,255,0.74)",
+                            border: "1px solid var(--border)",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                            <strong style={{ fontSize: 14 }}>Deploy Non-Upgradeable Vault</strong>
+                            <span className="badge badge-copper">Zero EOA Override</span>
+                          </div>
+                          <p className="field-desc">
+                            Deploys your dedicated immutable <code className="mono">CaldaPQVault</code>{" "}
+                            and <code className="mono">OwnableAuthorityAdapter</code> via{" "}
+                            <code className="mono">CaldaPQFactory</code> with dual-PQ
+                            proof-of-possession and automatic Registry attestation.
+                          </p>
+                          <div className="mono" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
+                            Initial Policy: Dual &gt; {dualThresholdOkb} OKB · Per-Tx {perTxLimitOkb} OKB ·
+                            24h {periodLimitOkb} OKB
+                          </div>
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className="btn btn-copper btn-sm"
+                              disabled={!canDeploy || deployVaultBusy || !mlCred || !slhCred}
+                              onClick={() => void handleDeployVaultOnchain()}
+                            >
+                              <Shield size={14} />
+                              {deployVaultBusy
+                                ? "Deploying Onchain..."
+                                : `Deploy Vault on Chain ${chainId}`}
+                            </button>
+                          </div>
+                          {lastOnchainTx && (
+                            <a
+                              href={`${dep.explorerBase}/tx/${lastOnchainTx.hash}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="mono"
+                              style={{ fontSize: 12, color: "var(--emerald)", textDecoration: "underline" }}
+                            >
+                              {lastOnchainTx.label}: {shortHex(lastOnchainTx.hash, 12, 8)} -&gt; OKLink
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -3251,14 +3540,14 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                             gap: 8,
                           }}
                         >
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                              Verified Testnet Demo Vault
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 600, fontSize: 12.5 }}>
+                                Verified Live Vault (Chain {dep.chainId})
+                              </div>
+                              <div className="mono" style={{ fontSize: 12, color: "var(--emerald)" }}>
+                                {shortHex(dep.demoVault.vault, 12, 8)}
+                              </div>
                             </div>
-                            <div className="mono" style={{ fontSize: 12, color: "var(--emerald)" }}>
-                              {shortHex(dep.demoVault.vault, 12, 8)}
-                            </div>
-                          </div>
                           <a
                             href={`${dep.explorerBase}/address/${dep.demoVault.vault}`}
                             target="_blank"

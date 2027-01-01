@@ -215,3 +215,50 @@ export function buildAuthorizationPreview(
     digestHex,
   };
 }
+
+export const SBT_DOMAIN = keccak256(
+  new TextEncoder().encode("CALDAPQ_READINESS_SBT_V1")
+) as `0x${string}`;
+
+export interface SbtMintChallengeInput {
+  chainId: bigint;
+  sbtAddress: `0x${string}`;
+  holder: `0x${string}`;
+  mlDsaPubKeyHash: `0x${string}`;
+  slhDsaPubKeyHash: `0x${string}`;
+}
+
+/**
+ * Computes the exact 32-byte challenge expected by CaldaPQReadinessSBT.computeMintChallenge().
+ */
+export function hashSbtMintChallenge(input: SbtMintChallengeInput): {
+  digestHex: `0x${string}`;
+  digestBytes: Uint8Array;
+} {
+  if (!isAddress(input.sbtAddress) || getAddress(input.sbtAddress) === ZERO_ADDRESS) {
+    throw new RangeError("sbtAddress must be a valid non-zero EVM address");
+  }
+  if (!isAddress(input.holder) || getAddress(input.holder) === ZERO_ADDRESS) {
+    throw new RangeError("holder must be a valid non-zero EVM address");
+  }
+  if (!BYTES32_RE.test(input.mlDsaPubKeyHash) || !BYTES32_RE.test(input.slhDsaPubKeyHash)) {
+    throw new TypeError("PQ key hashes must be 32-byte 0x-prefixed hex strings");
+  }
+  const coder = AbiCoder.defaultAbiCoder();
+  const encoded = coder.encode(
+    ["bytes32", "uint256", "address", "address", "bytes32", "bytes32"],
+    [
+      SBT_DOMAIN,
+      input.chainId,
+      getAddress(input.sbtAddress),
+      getAddress(input.holder),
+      input.mlDsaPubKeyHash,
+      input.slhDsaPubKeyHash,
+    ]
+  );
+  const digestHex = keccak256(encoded) as `0x${string}`;
+  return {
+    digestHex,
+    digestBytes: getBytes(digestHex),
+  };
+}

@@ -4,6 +4,7 @@
   "private": true,
   "description": "CaldaPQ: Non-upgradeable Post-Quantum Security Infrastructure on X Layer (ML-DSA-65 + SLH-DSA-SHA2-128s)",
   "workspaces": [
+    "packages/xlayer-pqc",
     "packages/pq-crypto",
     "contracts",
     "services/scanner-api",

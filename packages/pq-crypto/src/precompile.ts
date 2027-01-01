@@ -1,11 +1,10 @@
-import { hexlify } from "ethers";
+import * as mlDsa from "xlayer-pqc/ml-dsa";
+import * as slhDsa from "xlayer-pqc/slh-dsa";
 import {
-  MLDSA65_CALLDATA_BYTES,
   MLDSA65_MSG_BYTES,
   MLDSA65_PK_BYTES,
   MLDSA65_SIG_BYTES,
   PQAlgorithm,
-  SLHDSA128S_CALLDATA_BYTES,
   SLHDSA128S_MSG_BYTES,
   SLHDSA128S_PK_BYTES,
   SLHDSA128S_SIG_BYTES,
@@ -44,11 +43,7 @@ export function packMlDsaCalldata(
   assertUint8ArrayLength("signature", signature, MLDSA65_SIG_BYTES);
   assertUint8ArrayLength("message32", message32, MLDSA65_MSG_BYTES);
 
-  const out = new Uint8Array(MLDSA65_CALLDATA_BYTES);
-  out.set(publicKey, 0);
-  out.set(signature, MLDSA65_PK_BYTES);
-  out.set(message32, MLDSA65_PK_BYTES + MLDSA65_SIG_BYTES);
-  return out;
+  return mlDsa.encodeVerifyInput(publicKey, signature, message32);
 }
 
 /**
@@ -65,21 +60,25 @@ export function packSlhDsaCalldata(
   assertUint8ArrayLength("message32", message32, SLHDSA128S_MSG_BYTES);
   assertUint8ArrayLength("signature", signature, SLHDSA128S_SIG_BYTES);
 
-  const out = new Uint8Array(SLHDSA128S_CALLDATA_BYTES);
-  out.set(publicKey, 0);
-  out.set(message32, SLHDSA128S_PK_BYTES);
-  out.set(signature, SLHDSA128S_PK_BYTES + SLHDSA128S_MSG_BYTES);
-  return out;
+  return slhDsa.encodeVerifyInput(publicKey, message32, signature);
 }
 
 /**
- * Fail-closed parser: only exact 32-byte 0x000...001 is accepted as valid.
+ * Fail-closed parser backed by official xlayer-pqc decodeOutput:
+ * only exact 32-byte 0x000...001 is accepted as valid.
  */
 export function parsePrecompileResult(resultHex: unknown): boolean {
   if (typeof resultHex !== "string") {
     return false;
   }
-  return resultHex.toLowerCase() === VALID_RETURN_HEX;
+  if (resultHex.toLowerCase() !== VALID_RETURN_HEX) {
+    return false;
+  }
+  try {
+    return mlDsa.decodeOutput(resultHex);
+  } catch {
+    return false;
+  }
 }
 
 export interface LivePrecompileVerificationInput {
@@ -112,7 +111,10 @@ export async function verifyOnXLayerPrecompile(
   const calldata = isMl
     ? packMlDsaCalldata(input.publicKey, input.signature, input.message32)
     : packSlhDsaCalldata(input.publicKey, input.message32, input.signature);
-  const dataHex = hexlify(calldata);
+  const ethReq = isMl
+    ? mlDsa.ethCallRequest(calldata)
+    : slhDsa.ethCallRequest(calldata);
+  const dataHex = ethReq.data;
   const timeoutMs = input.timeoutMs ?? 15_000;
 
   const controller = new AbortController();

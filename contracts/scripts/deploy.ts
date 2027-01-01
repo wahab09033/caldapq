@@ -36,6 +36,11 @@ async function main() {
   const factoryAddress = await factory.getAddress();
   const registryAddress = await factory.registry();
 
+  const Sbt = await ethers.getContractFactory("CaldaPQReadinessSBT");
+  const sbt = await Sbt.deploy(verifierAddress, registryAddress);
+  await sbt.waitForDeployment();
+  const sbtAddress = await sbt.getAddress();
+
   const deployment = {
     network: network.name,
     chainId: Number(net.chainId),
@@ -48,6 +53,7 @@ async function main() {
       AdapterDeployer: aDeployerAddress,
       CaldaPQFactory: factoryAddress,
       CaldaPQRegistry: registryAddress,
+      CaldaPQReadinessSBT: sbtAddress,
     },
     precompiles: {
       mlDsa65: "0x786C617965720000000000000000000000000100",

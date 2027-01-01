@@ -9,6 +9,7 @@ export interface NetworkDeployment {
     AdapterDeployer: `0x${string}` | null;
     CaldaPQFactory: `0x${string}` | null;
     CaldaPQRegistry: `0x${string}` | null;
+    CaldaPQReadinessSBT: `0x${string}` | null;
   };
   demoVault?: {
     vault: `0x${string}`;
@@ -17,6 +18,8 @@ export interface NetworkDeployment {
     mlDsaWithdrawTx: `0x${string}`;
     slhDsaFreezeTx: `0x${string}`;
     slhDsaUnfreezeTx: `0x${string}`;
+    sbtMintTx?: `0x${string}`;
+    sbtLinkTx?: `0x${string}`;
   };
 }
 
@@ -27,36 +30,58 @@ export const CALDAPQ_DEPLOYMENTS: Record<196 | 1952, NetworkDeployment> = {
     explorerBase: "https://www.oklink.com/x-layer-testnet",
     status: "TESTNET_DEMO",
     contracts: {
-      PQVerifierAdapter: "0xEf7FBAe4353067C70bC64F9c0e8150bddA77D91d",
-      VaultDeployer: "0x01c2082506533aF1F4A93839842aC65B67c6DaBd",
-      AdapterDeployer: "0xB19cb9E97BCba3d5d378A8Ef838901a37fA734FD",
-      CaldaPQFactory: "0xccCA5b191e45F330334e9043E9a1657A23343C5A",
-      CaldaPQRegistry: "0xDA275D7817DD492021B1d285a6B666E89aad6547",
+      PQVerifierAdapter: "0xD61d6Be3916faDe0F18A3d9BD2c55F0B546a803c",
+      VaultDeployer: "0x97e76133032Eb10CcCd4c995b7bE8eC2Fb827e35",
+      AdapterDeployer: "0x5921fF6A402266a1b2021E45554C8b344008B187",
+      CaldaPQFactory: "0x327cd117627B1e29FF8a0D3C1628615b69ba22D6",
+      CaldaPQRegistry: "0xE46C06DF384FBB294057129d7632492753EF6B42",
+      CaldaPQReadinessSBT: "0xb39448123f9959c9823489cA80AE3b06adD1B505",
     },
     demoVault: {
-      vault: "0x29b3a16df96d3CE4c1930536fAD39d52335F6300",
-      adapter: "0x505a9833DDb8264D836EaAF3303B5632e1254751",
+      vault: "0x9D8Ced694EEd9218Bc9948fF21f146DA54a0fe8d",
+      adapter: "0x9B5F06F8c93419D95B564d9FD47650aAbA08E7BB",
       createVaultTx:
-        "0x57d77b21b62811454f156f7b0a4ea0f56ac162c1db7f1c85e58ebad5582bdd34",
+        "0x95fb7d5a80038bbbcd7791e6a8bcf3a42255f0654f70109e92a4f4b021cebcfe",
       mlDsaWithdrawTx:
-        "0xc97213673e59ac72e4a2683ec9c93072fe24f118234e35ada633d13daf82e3fc",
+        "0x1045b806ced90958201cddd003189207e5a4f39130743890fe52daaec51c1c19",
       slhDsaFreezeTx:
-        "0x3d6974214965e2b719a7024ef4317f23f2f71220aa750f00ac8db02c4d4f698e",
+        "0x9ed9e796af888f03135eeccb6e706f898d334dde129e7c941e32e8cded1b3bc9",
       slhDsaUnfreezeTx:
-        "0x16cf6d5f0bef4de195a0df7cd253776cc4997f2f1131572e43ab6d3d9fa7976c",
+        "0xefbb0568e997e620a55f78eb427b38a8f44e2805d3c6c34dbe3b1ec7321f5798",
+      sbtMintTx:
+        "0x3e232089d0925abaeffe5f26bd98c4a05ec47de42a2db23928703294936c6d3b",
+      sbtLinkTx:
+        "0xe9ab3524505f41cf8f18c0dd896c97c615f8770f10593ea6d7cc91fdf06b0e32",
     },
   },
   196: {
     chainId: 196,
     networkName: "X Layer Mainnet (196)",
     explorerBase: "https://www.oklink.com/x-layer",
-    status: "NOT_DEPLOYED_YET",
+    status: "UNAUDITED_MAINNET_BETA",
     contracts: {
-      PQVerifierAdapter: null,
-      VaultDeployer: null,
-      AdapterDeployer: null,
-      CaldaPQFactory: null,
-      CaldaPQRegistry: null,
+      PQVerifierAdapter: "0xEf7FBAe4353067C70bC64F9c0e8150bddA77D91d",
+      VaultDeployer: "0x01c2082506533aF1F4A93839842aC65B67c6DaBd",
+      AdapterDeployer: "0xB19cb9E97BCba3d5d378A8Ef838901a37fA734FD",
+      CaldaPQFactory: "0xccCA5b191e45F330334e9043E9a1657A23343C5A",
+      CaldaPQRegistry: "0xDA275D7817DD492021B1d285a6B666E89aad6547",
+      CaldaPQReadinessSBT: "0x2B27db4F937A8dE3A1197Ba4F2031A033b7A92FC",
+    },
+    demoVault: {
+      vault: "0x2A197cC82b16814642fD26899F49baC54c94B76D",
+      adapter: "0x575e7cF57ae3894eFD88E5Bf6CdBc4beCf985B0f",
+      createVaultTx:
+        "0xfc22b4cc724c62e22b66b3a44fb8eb5916c5742423865fe31454d924363dfa29",
+      mlDsaWithdrawTx:
+        "0xff6b96b42d23843e8e80bc0007ef139f76b5d616a2fcf6919edf66c4bfc7b47f",
+      slhDsaFreezeTx:
+        "0x38d0ff7d66b4567b67fc271dc5269e243b9be40eb327fd1e0ac9b24a6fa5dac5",
+      slhDsaUnfreezeTx:
+        "0xcc6009dd415de25be8915076574f2df6ee4f4a57f92489d9d126bc849a890393",
+      sbtMintTx:
+        "0xd8497d059830fddd71743e1dd4b0f32afbaa9629d9b9237f01cafedcc0b47245",
+      sbtLinkTx:
+        "0x0dfc6b9bf5f86f3df278270d9e883f3accafc4331cdbe7af52dd66d9cedd77a3",
     },
   },
 };

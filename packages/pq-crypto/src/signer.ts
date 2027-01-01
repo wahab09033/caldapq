@@ -1,5 +1,5 @@
-import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
-import { slh_dsa_sha2_128s } from "@noble/post-quantum/slh-dsa.js";
+import * as mlDsa from "xlayer-pqc/ml-dsa";
+import * as slhDsa from "xlayer-pqc/slh-dsa";
 import {
   MLDSA65_PK_BYTES,
   MLDSA65_SIG_BYTES,
@@ -36,12 +36,12 @@ export function signDigestMlDsa65(
   if (!(secretKey instanceof Uint8Array) || isAllZero(secretKey)) {
     throw new Error("ML-DSA-65 secret key is missing or wiped");
   }
-  const signature = ml_dsa65.sign(digest32, secretKey);
+  const signature = mlDsa.sign(secretKey, digest32);
   if (signature.length !== MLDSA65_SIG_BYTES) {
     throw new Error(`Unexpected ML-DSA-65 signature length: ${signature.length}`);
   }
   if (publicKey) {
-    if (!ml_dsa65.verify(signature, digest32, publicKey)) {
+    if (!mlDsa.verify(publicKey, digest32, signature)) {
       throw new Error("ML-DSA-65 self-verification failed");
     }
   }
@@ -59,12 +59,12 @@ export function signDigestSlhDsa128s(
   if (!(secretKey instanceof Uint8Array) || isAllZero(secretKey)) {
     throw new Error("SLH-DSA-SHA2-128s secret key is missing or wiped");
   }
-  const signature = slh_dsa_sha2_128s.sign(digest32, secretKey);
+  const signature = slhDsa.sign(secretKey, digest32);
   if (signature.length !== SLHDSA128S_SIG_BYTES) {
     throw new Error(`Unexpected SLH-DSA-128s signature length: ${signature.length}`);
   }
   if (publicKey) {
-    if (!slh_dsa_sha2_128s.verify(signature, digest32, publicKey)) {
+    if (!slhDsa.verify(publicKey, digest32, signature)) {
       throw new Error("SLH-DSA-SHA2-128s self-verification failed");
     }
   }
@@ -91,7 +91,7 @@ export function verifyDigestLocally(
       ) {
         return false;
       }
-      return ml_dsa65.verify(signature, digest32, publicKey);
+      return mlDsa.verify(publicKey, digest32, signature);
     }
     if (algorithm === "SLH-DSA-SHA2-128s") {
       if (
@@ -103,7 +103,7 @@ export function verifyDigestLocally(
       ) {
         return false;
       }
-      return slh_dsa_sha2_128s.verify(signature, digest32, publicKey);
+      return slhDsa.verify(publicKey, digest32, signature);
     }
     return false;
   } catch {

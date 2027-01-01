@@ -1,5 +1,5 @@
-import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
-import { slh_dsa_sha2_128s } from "@noble/post-quantum/slh-dsa.js";
+import * as mlDsa from "xlayer-pqc/ml-dsa";
+import * as slhDsa from "xlayer-pqc/slh-dsa";
 import { getBytes, hexlify, keccak256 } from "ethers";
 import {
   MLDSA65_PK_BYTES,
@@ -198,11 +198,10 @@ export class CaldaPQKeyManager implements PQKeyManager {
 
   async generateMlDsaCredential(): Promise<GeneratedCredential> {
     const cryptoApi = getCrypto();
-    const seedLen = ml_dsa65.lengths.seed ?? 32;
-    const seed = new Uint8Array(seedLen);
+    const seed = new Uint8Array(mlDsa.SEED_LEN);
     cryptoApi.getRandomValues(seed);
     try {
-      const { publicKey, secretKey } = ml_dsa65.keygen(seed);
+      const { publicKey, secretKey } = mlDsa.keygenFromSeed(seed);
       if (publicKey.length !== MLDSA65_PK_BYTES) {
         throw new Error(`Unexpected ML-DSA-65 publicKey length: ${publicKey.length}`);
       }
@@ -223,11 +222,10 @@ export class CaldaPQKeyManager implements PQKeyManager {
 
   async generateSlhDsaCredential(): Promise<GeneratedCredential> {
     const cryptoApi = getCrypto();
-    const seedLen = slh_dsa_sha2_128s.lengths.seed ?? 48;
-    const seed = new Uint8Array(seedLen);
+    const seed = new Uint8Array(slhDsa.SEED_LEN);
     cryptoApi.getRandomValues(seed);
     try {
-      const { publicKey, secretKey } = slh_dsa_sha2_128s.keygen(seed);
+      const { publicKey, secretKey } = slhDsa.keygenFromSeed(seed);
       if (publicKey.length !== SLHDSA128S_PK_BYTES) {
         throw new Error(`Unexpected SLH-DSA-128s publicKey length: ${publicKey.length}`);
       }
@@ -367,11 +365,11 @@ export class CaldaPQKeyManager implements PQKeyManager {
       throw new Error("Restored secret key is empty or zeroed");
     }
 
-    // Cryptographic consistency check: verify restored secretKey matches publicKey.
+    // Cryptographic consistency check via official xlayer-pqc SDK: verify restored secretKey matches publicKey.
     const derivedPublicKey =
       backup.algorithm === "ML-DSA-65"
-        ? ml_dsa65.getPublicKey(secretKey)
-        : slh_dsa_sha2_128s.getPublicKey(secretKey);
+        ? mlDsa.getPublicKey(secretKey)
+        : slhDsa.getPublicKey(secretKey);
 
     const derivedFingerprint = await this.fingerprintPublicKey(derivedPublicKey);
     if (derivedFingerprint.toLowerCase() !== computedFingerprint.toLowerCase()) {

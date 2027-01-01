@@ -1,0 +1,40 @@
+{
+  "network": "xlayerMainnet",
+  "chainId": 196,
+  "status": "UNAUDITED_MAINNET_BETA",
+  "deployedAt": "2027-01-01T22:15:41.019Z",
+  "deployer": "0xdEa2D30037933e467264B301c27f253e70C5f068",
+  "contracts": {
+    "PQVerifierAdapter": "0xEf7FBAe4353067C70bC64F9c0e8150bddA77D91d",
+    "VaultDeployer": "0x01c2082506533aF1F4A93839842aC65B67c6DaBd",
+    "AdapterDeployer": "0xB19cb9E97BCba3d5d378A8Ef838901a37fA734FD",
+    "CaldaPQFactory": "0xccCA5b191e45F330334e9043E9a1657A23343C5A",
+    "CaldaPQRegistry": "0xDA275D7817DD492021B1d285a6B666E89aad6547",
+    "CaldaPQReadinessSBT": "0x2B27db4F937A8dE3A1197Ba4F2031A033b7A92FC"
+  },
+  "precompiles": {
+    "mlDsa65": "0x786C617965720000000000000000000000000100",
+    "slhDsaSha2_128s": "0x786C617965720000000000000000000000000101"
+  },
+  "demoVault": {
+    "vault": "0x2A197cC82b16814642fD26899F49baC54c94B76D",
+    "adapter": "0x575e7cF57ae3894eFD88E5Bf6CdBc4beCf985B0f",
+    "vaultId": 1,
+    "sbtTokenId": 1,
+    "mlDsaPubKeyHash": "0xa3d1059d33e9140038cbcb7bf50e1c0aed63ab54ac248a13b2e9cc8b36b474ff",
+    "slhDsaPubKey": "0x095852c150c7339115ee2dea48f737d615b62e0c985a18931b313e15a4b7d0bb",
+    "registryActive": true,
+    "finalBalanceOkb": "0.0005",
+    "policyVersion": 1,
+    "nextOperationNonce": 3,
+    "transactions": {
+      "sbtMint": "0xd8497d059830fddd71743e1dd4b0f32afbaa9629d9b9237f01cafedcc0b47245",
+      "createVault": "0xfc22b4cc724c62e22b66b3a44fb8eb5916c5742423865fe31454d924363dfa29",
+      "sbtLinkVault": "0x0dfc6b9bf5f86f3df278270d9e883f3accafc4331cdbe7af52dd66d9cedd77a3",
+      "depositNative": "0x2f10fb6d3c8a6d621103f3ddd4e0257b31c63ca3acc9d3623b4410ecaec6d388",
+      "mlDsaWithdrawNative": "0xff6b96b42d23843e8e80bc0007ef139f76b5d616a2fcf6919edf66c4bfc7b47f",
+      "slhDsaEmergencyFreeze": "0x38d0ff7d66b4567b67fc271dc5269e243b9be40eb327fd1e0ac9b24a6fa5dac5",
+      "slhDsaUnfreeze": "0xcc6009dd415de25be8915076574f2df6ee4f4a57f92489d9d126bc849a890393"
+    }
+  }
+}
