@@ -2,6 +2,10 @@
 
 **Non-Upgradeable Post-Quantum Security Infrastructure on X Layer (`Chain ID 196` & Testnet `1952`)**
 
+- **Live Production App:** https://caldapq.vercel.app
+- **Security Desk:** https://caldapq.vercel.app/app
+- **Source Repository:** https://github.com/wahab09033/caldapq
+
 CaldaPQ combines X Layer's native NIST **ML-DSA-65 (FIPS 204)** and **SLH-DSA-SHA2-128s (FIPS 205)** precompiles with immutable Solidity custody, 4D quantum exposure intelligence, and selector-scoped Ownable protocol authority protection.
 
 > **Security & Scope Notice (Unaudited Beta):** CaldaPQ contracts are strictly non-upgradeable and have no classical EOA override. Protected operations execute only through onchain ML-DSA-65 and SLH-DSA-128s authorization rules. The 4D scanner reports only what was observed onchain alongside explicit coverage limitations; `UNKNOWN` is never silently converted to safe.

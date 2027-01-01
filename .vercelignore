@@ -1,0 +1,13 @@
+.env
+.env.*
+**/.env
+**/.env.*
+*.env
+*.pem
+*.key
+*.keystore
+node_modules
+contracts/artifacts
+contracts/cache
+contracts/typechain-types
+.git

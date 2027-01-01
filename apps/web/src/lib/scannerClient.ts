@@ -181,6 +181,20 @@ function slotToAddr(hex: string | null): string {
   }
 }
 
+function getConfiguredScannerApiBase(): string | null {
+  const configured = (import.meta as any).env?.VITE_SCANNER_API_URL;
+  if (typeof configured === "string" && configured.trim().length > 0) {
+    return configured.trim().replace(/\/+$/, "");
+  }
+  if (
+    typeof window !== "undefined" &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+  ) {
+    return "";
+  }
+  return null;
+}
+
 export async function runExposureScan(
   rawAddress: string,
   chainId = 196
@@ -191,26 +205,27 @@ export async function runExposureScan(
   }
   const subject = getAddress(trimmed);
 
-  // 1. Try local/configured Scanner API first
-  try {
-    const apiBase = (import.meta as any).env?.VITE_SCANNER_API_URL || "";
-    const resp = await fetch(`${apiBase}/v1/scans`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ address: subject, chainId }),
-    });
-    if (resp.ok) {
-      const data = (await resp.json()) as ScanReport;
-      return { ...data, sourceMode: "scanner-api" };
-    }
-    if (resp.status === 400 || resp.status === 429) {
-      const errBody = await resp.json().catch(() => ({}));
-      throw new Error(errBody.error || `Scanner API error (${resp.status})`);
-    }
-  } catch (err: any) {
-    // Fall through to direct live X Layer RPC only on network/404 unavailability
-    if (err?.message && (err.message.includes("checksum") || err.message.includes("Rate limit"))) {
-      throw err;
+  // 1. Try local/configured Scanner API when explicitly configured or running locally
+  const apiBase = getConfiguredScannerApiBase();
+  if (apiBase !== null) {
+    try {
+      const resp = await fetch(`${apiBase}/v1/scans`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ address: subject, chainId }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as ScanReport;
+        return { ...data, sourceMode: "scanner-api" };
+      }
+      if (resp.status === 400 || resp.status === 429) {
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody.error || `Scanner API error (${resp.status})`);
+      }
+    } catch (err: any) {
+      if (err?.message && (err.message.includes("checksum") || err.message.includes("Rate limit"))) {
+        throw err;
+      }
     }
   }
 
@@ -650,25 +665,26 @@ export async function fetchLiveVaultState(
   }
   const addr = getAddress(trimmed);
 
-  // 1. Try scanner-api first when available
-  try {
-    const apiBase = (import.meta as any).env?.VITE_SCANNER_API_URL || "";
-    const resp = await fetch(`${apiBase}/v1/vaults/${addr}?chainId=${chainId}`);
-    if (resp.ok) {
-      return (await resp.json()) as LiveVaultState;
-    }
-    const errBody = await resp.json().catch(() => ({}));
-    // If scanner-api explicitly answered that this address is not a vault, surface it immediately
-    if (
-      resp.status === 404 &&
-      typeof errBody.error === "string" &&
-      errBody.error.includes("CaldaPQVault")
-    ) {
-      throw new Error(errBody.error);
-    }
-  } catch (err: any) {
-    if (err?.message && err.message.includes("CaldaPQVault")) {
-      throw err;
+  // 1. Try scanner-api first when explicitly configured or running locally
+  const apiBase = getConfiguredScannerApiBase();
+  if (apiBase !== null) {
+    try {
+      const resp = await fetch(`${apiBase}/v1/vaults/${addr}?chainId=${chainId}`);
+      if (resp.ok) {
+        return (await resp.json()) as LiveVaultState;
+      }
+      const errBody = await resp.json().catch(() => ({}));
+      if (
+        resp.status === 404 &&
+        typeof errBody.error === "string" &&
+        errBody.error.includes("CaldaPQVault")
+      ) {
+        throw new Error(errBody.error);
+      }
+    } catch (err: any) {
+      if (err?.message && err.message.includes("CaldaPQVault")) {
+        throw err;
+      }
     }
   }
 
