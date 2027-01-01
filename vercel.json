@@ -39,7 +39,7 @@
       "destination": "/index.html"
     }
   ],
-  "services": {
+  "experimentalServices": {
     "web": {
       "entrypoint": "apps/web",
       "routePrefix": "/",
