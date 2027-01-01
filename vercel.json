@@ -24,6 +24,7 @@
   "services": {
     "web": {
       "root": "apps/web",
+      "route": "/",
       "framework": "vite",
       "installCommand": "npm install --legacy-peer-deps",
       "buildCommand": "npm --prefix ../.. run build:crypto && npm run build",
