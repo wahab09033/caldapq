@@ -1,0 +1,28 @@
+{
+  "name": "caldapq",
+  "version": "2.0.0",
+  "private": true,
+  "description": "CaldaPQ: Non-upgradeable Post-Quantum Security Infrastructure on X Layer (ML-DSA-65 + SLH-DSA-SHA2-128s)",
+  "workspaces": [
+    "packages/pq-crypto",
+    "contracts",
+    "services/scanner-api",
+    "apps/web"
+  ],
+  "scripts": {
+    "build:crypto": "npm run build --workspace=@caldapq/pq-crypto",
+    "test:crypto": "npm test --workspace=@caldapq/pq-crypto",
+    "compile:contracts": "npm run compile --workspace=@caldapq/contracts",
+    "test:contracts": "npm test --workspace=@caldapq/contracts",
+    "test:scanner": "npm test --workspace=@caldapq/scanner-api",
+    "build:web": "npm run build --workspace=@caldapq/web",
+    "test:all": "npm run test:crypto && npm run test:contracts && npm run test:scanner",
+    "build:all": "npm run build:crypto && npm run compile:contracts && npm run build:web"
+  },
+  "overrides": {
+    "ws": "^8.23.4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "network": "xlayerTestnet",
+  "chainId": 1952,
+  "status": "TESTNET_DEMO",
+  "deployedAt": "2027-01-01T15:42:55.136Z",
+  "deployer": "0xdEa2D30037933e467264B301c27f253e70C5f068",
+  "contracts": {
+    "PQVerifierAdapter": "0xEf7FBAe4353067C70bC64F9c0e8150bddA77D91d",
+    "VaultDeployer": "0x01c2082506533aF1F4A93839842aC65B67c6DaBd",
+    "AdapterDeployer": "0xB19cb9E97BCba3d5d378A8Ef838901a37fA734FD",
+    "CaldaPQFactory": "0xccCA5b191e45F330334e9043E9a1657A23343C5A",
+    "CaldaPQRegistry": "0xDA275D7817DD492021B1d285a6B666E89aad6547"
+  },
+  "precompiles": {
+    "mlDsa65": "0x786C617965720000000000000000000000000100",
+    "slhDsaSha2_128s": "0x786C617965720000000000000000000000000101"
+  },
+  "demoVault": {
+    "vault": "0x29b3a16df96d3CE4c1930536fAD39d52335F6300",
+    "adapter": "0x505a9833DDb8264D836EaAF3303B5632e1254751",
+    "vaultId": 3,
+    "mlDsaPubKeyHash": "0x30e1f069c7e443d6df7f9f7957a99116591d8995dec4ffdcdde336b59176b478",
+    "slhDsaPubKey": "0xca9be3e7df8580ac63f03fefe5774d1353f02d0cf55261d0f7b176184c6707a3",
+    "registryActive": true,
+    "finalBalanceOkb": "0.015",
+    "policyVersion": 2,
+    "nextOperationNonce": 3,
+    "transactions": {
+      "createVault": "0x57d77b21b62811454f156f7b0a4ea0f56ac162c1db7f1c85e58ebad5582bdd34",
+      "depositNative": "0x2792b8978aa0dc51a75e79f5dff812b6b3e75ed7cb8eb8f684bed9bc3ce3059a",
+      "mlDsaWithdrawNative": "0xc97213673e59ac72e4a2683ec9c93072fe24f118234e35ada633d13daf82e3fc",
+      "slhDsaEmergencyFreeze": "0x3d6974214965e2b719a7024ef4317f23f2f71220aa750f00ac8db02c4d4f698e",
+      "slhDsaUnfreeze": "0x16cf6d5f0bef4de195a0df7cd253776cc4997f2f1131572e43ab6d3d9fa7976c"
+    }
+  }
+}

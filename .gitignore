@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build artifacts
+dist/
+build/
+coverage/
+*.tsbuildinfo
+hook.cache.json
+contracts/artifacts/
+contracts/cache/
+contracts/typechain-types/
+
+# Environment & Secrets (NEVER commit private keys, .env files, or RPC secrets)
+.env
+.env.*
+**/.env
+**/.env.*
+*.env
+*.pem
+*.key
+*.keystore
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+test-results/
+playwright-report/
+.vercel/

@@ -1,0 +1,29 @@
+{
+  "name": "@caldapq/pq-crypto",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Client-side ML-DSA-65 (FIPS 204) and SLH-DSA-SHA2-128s (FIPS 205) key management, canonical envelope encoding, and X Layer precompile packing for CaldaPQ.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsx --test test/pq-crypto.test.ts",
+    "test:live": "tsx --test test/xlayer-live.test.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
+    "ethers": "^6.13.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}

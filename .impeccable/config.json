@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-31T22:41:20.734Z",
+        "reason": "user confirmed: see-craft-standard user_global rule mandates Inter tabular-nums"
+      }
+    ]
+  }
+}

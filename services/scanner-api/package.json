@@ -1,0 +1,14 @@
+{
+  "name": "@caldapq/scanner-api",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "CaldaPQ 4D Quantum Exposure Scanner Engine & Read-Only Telemetry API for X Layer.",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@caldapq/pq-crypto": "*",
+    "ethers": "^6.13.5"
+  }
+}
