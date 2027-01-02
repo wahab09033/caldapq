@@ -61,6 +61,38 @@ export async function connectGasPayerWallet(): Promise<ConnectedGasWallet> {
   };
 }
 
+/**
+ * Non-intrusive check for an already-authorized wallet account using eth_accounts.
+ * Never triggers a wallet connection popup.
+ */
+export async function getAlreadyConnectedWallet(): Promise<ConnectedGasWallet | null> {
+  const detected = getInjectedProvider();
+  if (!detected) return null;
+  try {
+    const accounts: string[] = await detected.provider.request({
+      method: "eth_accounts",
+    });
+    if (!accounts || accounts.length === 0) return null;
+    const address = getAddress(accounts[0]!);
+    const chainIdHex: string = await detected.provider.request({
+      method: "eth_chainId",
+    });
+    const chainId = Number(BigInt(chainIdHex));
+    const balHex: string = await detected.provider.request({
+      method: "eth_getBalance",
+      params: [address, "latest"],
+    });
+    return {
+      address,
+      chainId,
+      balanceOkb: Number(formatEther(BigInt(balHex))).toFixed(4),
+      providerLabel: detected.label,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function isUnrecognizedChainError(err: any): boolean {
   const code =
     err?.code ??

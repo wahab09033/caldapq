@@ -56,6 +56,8 @@ import {
 import {
   ConnectedGasWallet,
   connectGasPayerWallet,
+  getAlreadyConnectedWallet,
+  getInjectedProvider,
   switchToXLayerNetwork,
 } from "../lib/wallet";
 import { CALDAPQ_DEPLOYMENTS } from "../lib/deployments";
@@ -469,6 +471,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       pushToast(`CaldaPQReadinessSBT is not yet deployed on ${dep.networkName}.`);
       return;
     }
+    if (!wallet) {
+      const msg = "Connect OKX Wallet (top right) first before minting your Quantum-Ready SBT.";
+      setOnchainError(msg);
+      pushToast(msg);
+      return;
+    }
     if (!mlCred || !slhCred) {
       pushToast("Generate both ML-DSA-65 and SLH-DSA-128s keys in RAM first.");
       return;
@@ -495,6 +503,9 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       const msg = err?.shortMessage || err?.message || "SBT mint failed.";
       setOnchainError(msg);
       pushToast(msg);
+      if (/already minted/i.test(msg)) {
+        void refreshHolderSbt(wallet.address, chainId);
+      }
     } finally {
       setSbtBusy(false);
     }
@@ -504,6 +515,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     const dep = CALDAPQ_DEPLOYMENTS[chainId];
     if (!dep.contracts.CaldaPQReadinessSBT || !liveVault) {
       pushToast("Load or deploy your matching CaldaPQVault first.");
+      return;
+    }
+    if (!wallet) {
+      const msg = "Connect OKX Wallet (top right) first before upgrading your SBT.";
+      setOnchainError(msg);
+      pushToast(msg);
       return;
     }
     setOnchainError(null);
@@ -536,6 +553,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     const dep = CALDAPQ_DEPLOYMENTS[chainId];
     if (!dep.contracts.CaldaPQFactory) {
       pushToast(`CaldaPQFactory is not yet deployed on ${dep.networkName}.`);
+      return;
+    }
+    if (!wallet) {
+      const msg = "Connect OKX Wallet (top right) first to pay X Layer gas for vault deployment.";
+      setOnchainError(msg);
+      pushToast(msg);
       return;
     }
     if (!mlCred || !slhCred) {
@@ -578,6 +601,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       pushToast("Deploy or load a live CaldaPQVault first.");
       return;
     }
+    if (!wallet) {
+      const msg = "Connect OKX Wallet (top right) first before depositing OKB.";
+      setOnchainError(msg);
+      pushToast(msg);
+      return;
+    }
     setOnchainError(null);
     setDepositBusy(true);
     try {
@@ -607,6 +636,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const handleBroadcastWithdrawalOnchain = async () => {
     if (!liveVault) {
       pushToast("Deploy or load a live CaldaPQVault first.");
+      return;
+    }
+    if (!wallet) {
+      const msg = "Connect OKX Wallet (top right) first to relay your PQ withdrawal onchain.";
+      setOnchainError(msg);
+      pushToast(msg);
       return;
     }
     if (!mlCred) {
@@ -701,6 +736,52 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       `Active RPC target switched to X Layer ${nextChain === 196 ? "Mainnet (196)" : "Testnet (1952)"}.`
     );
   };
+
+  // Non-intrusively sync an already-authorized wallet on mount and react to account/chain switches
+  useEffect(() => {
+    let cancelled = false;
+    const syncConnected = () => {
+      void getAlreadyConnectedWallet().then((info) => {
+        if (cancelled) return;
+        setWallet(info);
+        if (info) {
+          void refreshHolderSbt(info.address, chainId);
+        } else {
+          setSbtStatus(null);
+        }
+      });
+    };
+    syncConnected();
+
+    const detected = getInjectedProvider();
+    const prov = detected?.provider;
+    if (prov && typeof prov.on === "function") {
+      const onAccountsChanged = (accounts: string[]) => {
+        if (!accounts || accounts.length === 0) {
+          setWallet(null);
+          setSbtStatus(null);
+        } else {
+          syncConnected();
+        }
+      };
+      const onChainChanged = () => {
+        syncConnected();
+      };
+      prov.on("accountsChanged", onAccountsChanged);
+      prov.on("chainChanged", onChainChanged);
+      return () => {
+        cancelled = true;
+        if (typeof prov.removeListener === "function") {
+          prov.removeListener("accountsChanged", onAccountsChanged);
+          prov.removeListener("chainChanged", onChainChanged);
+        }
+      };
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chainId]);
 
   // Restore last attached public vault address on mount or chain switch (public onchain address only)
   useEffect(() => {
@@ -819,6 +900,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
 
     // If a real live vault is attached, ALWAYS broadcast Dual-PQ changeAssetPolicy() onchain (never fake a local bump!)
     if (liveVault) {
+      if (!wallet) {
+        const msg = "Connect OKX Wallet (top right) first to update spending policy onchain.";
+        setPolicyError(msg);
+        pushToast(msg);
+        return;
+      }
       if (!mlCred || !slhCred) {
         const msg =
           "Unlock or restore both your vault's ML-DSA-65 and SLH-DSA-128s keys in Vault Management > Key Lifecycle first.";
@@ -944,6 +1031,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const handleSaveGuardianConfigOnchain = async () => {
     if (!liveVault) {
       pushToast("Deploy or attach a live CaldaPQVault first.");
+      return;
+    }
+    if (!wallet) {
+      const msg = "Connect OKX Wallet (top right) first to save PQ Guardians onchain.";
+      setGuardianError(msg);
+      pushToast(msg);
       return;
     }
     if (!mlCred || !slhCred) {
@@ -1618,6 +1711,9 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     try {
       // If a real live vault is attached, NEVER silently spoof local freeze state on key mismatch!
       if (liveVault) {
+        if (!wallet) {
+          throw new Error("Connect OKX Wallet (top right) first to broadcast Cold Freeze onchain.");
+        }
         if (liveVault.slhDsaPubKey.toLowerCase() !== slhCred.publicKeyHex.toLowerCase()) {
           throw new Error(
             "Your RAM SLH-DSA-128s cold key does not match this deployed vault's onchain key. Unlock or restore this vault's Cold key first."
@@ -1686,6 +1782,9 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     setOnchainError(null);
     try {
       if (liveVault) {
+        if (!wallet) {
+          throw new Error("Connect OKX Wallet (top right) first to broadcast Unfreeze onchain.");
+        }
         if (liveVault.slhDsaPubKey.toLowerCase() !== slhCred.publicKeyHex.toLowerCase()) {
           throw new Error(
             "Your RAM SLH-DSA-128s cold key does not match this deployed vault's onchain key. Unlock or restore this vault's Cold key first."
