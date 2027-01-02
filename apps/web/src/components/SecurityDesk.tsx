@@ -68,6 +68,14 @@ import {
   linkVaultToSbtOnchain,
   mintPQReadinessSbtOnchain,
 } from "../lib/onchainActions";
+import {
+  clearLocalKeystore,
+  loadLocalKeystore,
+  loadSavedVaultAddress,
+  LocalEncryptedKeystore,
+  saveLastVaultAddress,
+  saveLocalKeystore,
+} from "../lib/localKeystore";
 
 export type DeskTab =
   | "overview"
@@ -179,9 +187,16 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanReport, setScanReport] = useState<ScanReport | null>(null);
 
-  // Real client PQ credentials state (kept in RAM only, never localStorage)
+  // Real client PQ credentials state (raw secrets stay strictly in RAM; optional encrypted local keystore stores AES-256-GCM ciphertext only)
   const [mlCred, setMlCred] = useState<GeneratedCredential | null>(null);
   const [slhCred, setSlhCred] = useState<GeneratedCredential | null>(null);
+  const [localKeystore, setLocalKeystore] = useState<LocalEncryptedKeystore | null>(() =>
+    loadLocalKeystore()
+  );
+  const [keystorePassphrase, setKeystorePassphrase] = useState("");
+  const [unlockPassphrase, setUnlockPassphrase] = useState("");
+  const [keystoreBusy, setKeystoreBusy] = useState(false);
+  const [keystoreError, setKeystoreError] = useState<string | null>(null);
   const [keygenBusy, setKeygenBusy] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupTargetAlg, setBackupTargetAlg] = useState<"SLH-DSA-SHA2-128s" | "ML-DSA-65">(
@@ -345,6 +360,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       const targetAddr = overrideAddress ?? vaultLookupInput;
       const data = await fetchLiveVaultState(targetAddr, chainId);
       setLiveVault(data);
+      saveLastVaultAddress(chainId, data.vault);
       setLiveBlock(data.observedAtBlock);
       setPolicyVersion(BigInt(data.policyVersion));
       setNextNonce(BigInt(data.nextOperationNonce));
@@ -649,6 +665,152 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     pushToast(
       `Active RPC target switched to X Layer ${nextChain === 196 ? "Mainnet (196)" : "Testnet (1952)"}.`
     );
+  };
+
+  // Restore last attached public vault address on mount or chain switch (public onchain address only)
+  useEffect(() => {
+    const saved = loadSavedVaultAddress(chainId);
+    if (saved) {
+      setVaultLookupInput(saved);
+      void fetchLiveVaultState(saved, chainId)
+        .then((data) => {
+          setLiveVault(data);
+          setLiveBlock(data.observedAtBlock);
+          setPolicyVersion(BigInt(data.policyVersion));
+          setNextNonce(BigInt(data.nextOperationNonce));
+          if (
+            data.vaultState === "ACTIVE" ||
+            data.vaultState === "FROZEN" ||
+            data.vaultState === "RECOVERY_PENDING" ||
+            data.vaultState === "RECOVERY_EXECUTABLE" ||
+            data.vaultState === "RECOVERY_COMPLETED"
+          ) {
+            setVaultState(data.vaultState);
+          }
+        })
+        .catch(() => {
+          saveLastVaultAddress(chainId, null);
+        });
+    }
+  }, [chainId]);
+
+  const handleSaveEncryptedLocalKeystore = async () => {
+    if (!mlCred || !slhCred) {
+      pushToast("Generate both ML-DSA-65 and SLH-DSA-128s keys first.");
+      return;
+    }
+    const passCheck = validateBackupPassphrase(keystorePassphrase);
+    if (!passCheck.valid) {
+      const msg = passCheck.error || "Passphrase must meet NIST SP 800-63B strength rules.";
+      setKeystoreError(msg);
+      pushToast(msg);
+      return;
+    }
+    setKeystoreBusy(true);
+    setKeystoreError(null);
+    try {
+      const km = keyManagerRef.current;
+      const [mlBackup, slhBackup] = await Promise.all([
+        km.exportEncryptedBackup({
+          credential: mlCred,
+          passphrase: keystorePassphrase,
+          label: "CaldaPQ Routine Key ML-DSA-65",
+        }),
+        km.exportEncryptedBackup({
+          credential: slhCred,
+          passphrase: keystorePassphrase,
+          label: "CaldaPQ Cold Reserve SLH-DSA-128s",
+        }),
+      ]);
+      const ks: LocalEncryptedKeystore = {
+        version: 1,
+        savedAt: Date.now(),
+        mlBackup,
+        slhBackup,
+      };
+      saveLocalKeystore(ks);
+      setLocalKeystore(ks);
+      setKeystorePassphrase("");
+      setMlBackedUp(true);
+      setSlhBackedUp(true);
+      addActivity(
+        "Saved Encrypted Local PQ Keystore",
+        "Stored AES-256-GCM ciphertext only (PBKDF2 310k rounds). Plaintext secrets stay in RAM only.",
+        "Encrypted",
+        "emerald"
+      );
+      pushToast("Encrypted PQ keystore saved! Your keys will survive page refreshes safely.");
+    } catch (err: any) {
+      const msg = err?.message || "Failed to encrypt and save local keystore.";
+      setKeystoreError(msg);
+      pushToast(msg);
+    } finally {
+      setKeystoreBusy(false);
+    }
+  };
+
+  const handleUnlockLocalKeystore = async () => {
+    if (!localKeystore) return;
+    if (!unlockPassphrase) {
+      setKeystoreError("Enter your keystore passphrase to unlock.");
+      return;
+    }
+    setKeystoreBusy(true);
+    setKeystoreError(null);
+    try {
+      const km = keyManagerRef.current;
+      const restoredMl = localKeystore.mlBackup
+        ? await km.restoreEncryptedBackup({
+            backup: localKeystore.mlBackup,
+            passphrase: unlockPassphrase,
+          })
+        : null;
+      const restoredSlh = localKeystore.slhBackup
+        ? await km.restoreEncryptedBackup({
+            backup: localKeystore.slhBackup,
+            passphrase: unlockPassphrase,
+          })
+        : null;
+      if (restoredMl) {
+        setMlCred(restoredMl);
+        setMlBackedUp(true);
+      }
+      if (restoredSlh) {
+        setSlhCred(restoredSlh);
+        setSlhBackedUp(true);
+      }
+      setUnlockPassphrase("");
+      setOnchainError(null);
+      addActivity(
+        "Unlocked Local Encrypted PQ Keystore",
+        "Decrypted ML-DSA-65 + SLH-DSA-128s into browser RAM and verified public key consistency.",
+        "Unlocked",
+        "emerald"
+      );
+      pushToast("PQ keys unlocked cleanly into browser RAM!");
+    } catch (err: any) {
+      const msg = err?.message || "Wrong passphrase or tampered local keystore.";
+      setKeystoreError(msg);
+      pushToast(msg);
+    } finally {
+      setKeystoreBusy(false);
+    }
+  };
+
+  const handleForgetLocalKeystore = async () => {
+    clearLocalKeystore();
+    setLocalKeystore(null);
+    setUnlockPassphrase("");
+    setKeystorePassphrase("");
+    setKeystoreError(null);
+    await handleWipeKeys();
+    addActivity(
+      "Forgotten Encrypted Local Keystore",
+      "Removed encrypted ciphertext from browser storage and zeroed RAM buffers.",
+      "Cleared",
+      "copper"
+    );
+    pushToast("Encrypted local keystore removed from this browser.");
   };
 
   // Auto-wipe in-memory PQ secrets after configured inactivity window
@@ -1423,6 +1585,19 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
           </form>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            {localKeystore && (!mlCred || !slhCred) && (
+              <button
+                type="button"
+                className="btn btn-copper btn-sm"
+                onClick={() => {
+                  onSelectTab("vaults");
+                  setVaultSubtab("keys");
+                }}
+              >
+                <Lock size={13} />
+                Unlock PQ Keys
+              </button>
+            )}
             {(mlCred || slhCred) && autoLockMinutes > 0 && (
               <span
                 className="badge badge-teal mono"
@@ -1581,9 +1756,17 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
               <div className="glass-panel kpi-tile">
                 <div className="kpi-label">Client PQ Credentials</div>
                 <div className="kpi-value num">
-                  {mlCred && slhCred ? "2 / 2 Loaded" : "0 / 2 Loaded"}
+                  {mlCred && slhCred
+                    ? "2 / 2 Unlocked"
+                    : localKeystore
+                      ? "Locked (Saved)"
+                      : "0 / 2 Loaded"}
                 </div>
-                <div className="field-desc">In RAM only · zero localStorage</div>
+                <div className="field-desc">
+                  {localKeystore
+                    ? "AES-256-GCM ciphertext saved · RAM-only unlock"
+                    : "In RAM only · zero plaintext storage"}
+                </div>
               </div>
               <div className="glass-panel kpi-tile">
                 <div className="kpi-label">Vault State</div>
@@ -1844,6 +2027,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                           }}
                           onClick={() => {
                             setLiveVault(null);
+                            saveLastVaultAddress(chainId, null);
                             setVaultLookupInput("");
                             setPolicyVersion(1n);
                             setNextNonce(0n);
@@ -2286,6 +2470,90 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
             {/* SUBTAB 1: REAL KEY LIFECYCLE */}
             {vaultSubtab === "keys" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                {/* Encrypted Local Keystore Unlock Banner (shown after refresh when locked) */}
+                {localKeystore && (!mlCred || !slhCred) && (
+                  <div
+                    className="glass-panel"
+                    style={{
+                      padding: 20,
+                      borderColor: "rgba(184, 93, 50, 0.45)",
+                      background: "rgba(255, 252, 248, 0.92)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: 10,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 16, display: "flex", alignItems: "center", gap: 8 }}>
+                          <Lock size={16} color="var(--copper)" />
+                          Encrypted Local PQ Keystore Locked
+                        </div>
+                        <div className="field-desc">
+                          Your AES-256-GCM encrypted ML-DSA-65 ({localKeystore.mlBackup ? shortHex(localKeystore.mlBackup.fingerprint) : "none"})
+                          {" "}and SLH-DSA-128s ({localKeystore.slhBackup ? shortHex(localKeystore.slhBackup.fingerprint) : "none"})
+                          {" "}keys are saved in this browser. Enter your passphrase to decrypt them into RAM.
+                        </div>
+                      </div>
+                      <span className="badge badge-copper">Zero Plaintext On Disk</span>
+                    </div>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleUnlockLocalKeystore();
+                      }}
+                      style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}
+                    >
+                      <input
+                        type="password"
+                        className="field-input"
+                        style={{ flex: 1, minWidth: 240 }}
+                        value={unlockPassphrase}
+                        onChange={(e) => setUnlockPassphrase(e.target.value)}
+                        placeholder="Enter your keystore passphrase to unlock PQ keys..."
+                        aria-label="Unlock encrypted local PQ keystore passphrase"
+                      />
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={keystoreBusy}
+                      >
+                        <KeyRound size={15} />
+                        {keystoreBusy ? "Decrypting..." : "Unlock PQ Keys"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={keystoreBusy}
+                        onClick={() => void handleForgetLocalKeystore()}
+                      >
+                        <Trash2 size={13} />
+                        Forget Local Keystore
+                      </button>
+                    </form>
+                    {keystoreError && (
+                      <div
+                        role="alert"
+                        style={{
+                          marginTop: 10,
+                          color: "#991b1b",
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {keystoreError}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="desk-grid-2">
                   <div className="glass-panel" style={{ padding: 22 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
@@ -2294,8 +2562,9 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                     </div>
                     <p className="field-desc" style={{ marginBottom: 14 }}>
                       Generates independent NIST FIPS 204 (ML-DSA-65) and FIPS 205
-                      (SLH-DSA-SHA2-128s) keypairs via WebCrypto CSPRNG in browser RAM. Never saved
-                      to localStorage or sent to any server.
+                      (SLH-DSA-SHA2-128s) keypairs via WebCrypto CSPRNG in browser RAM. Plaintext
+                      secrets are never saved; optionally lock an AES-256-GCM encrypted keystore
+                      below to persist across page refreshes.
                     </p>
 
                     <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
@@ -2401,6 +2670,66 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                             : "Used for instant Cold Freeze, policy updates, and above-limit dual approval."}
                         </div>
                       </div>
+
+                      {/* Optional Encrypted Local Keystore Saver (Survives Page Refresh Safely) */}
+                      {mlCred && slhCred && (
+                        <div
+                          style={{
+                            padding: 14,
+                            borderRadius: 14,
+                            background: "rgba(30, 115, 70, 0.06)",
+                            border: "1px solid rgba(30, 115, 70, 0.28)",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+                            <strong style={{ fontSize: 13 }}>
+                              Persist Encrypted Keystore in Browser (Survives Refresh)
+                            </strong>
+                            {localKeystore && (
+                              <span className="badge badge-emerald">Encrypted Saved</span>
+                            )}
+                          </div>
+                          <p className="field-desc" style={{ marginBottom: 10 }}>
+                            Stores only PBKDF2 (310k) + AES-256-GCM ciphertext locally so you can
+                            unlock with your passphrase after refreshing. Never saves plaintext.
+                          </p>
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                            <input
+                              type="password"
+                              className="field-input"
+                              style={{ flex: 1, minWidth: 180 }}
+                              value={keystorePassphrase}
+                              onChange={(e) => setKeystorePassphrase(e.target.value)}
+                              placeholder="Set strong passphrase (min 10 chars)..."
+                              aria-label="Passphrase for encrypted local PQ keystore"
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={keystoreBusy}
+                              onClick={() => void handleSaveEncryptedLocalKeystore()}
+                            >
+                              <Lock size={13} />
+                              {keystoreBusy ? "Encrypting..." : "Save Encrypted"}
+                            </button>
+                            {localKeystore && (
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                disabled={keystoreBusy}
+                                onClick={() => void handleForgetLocalKeystore()}
+                              >
+                                Forget
+                              </button>
+                            )}
+                          </div>
+                          {keystoreError && (
+                            <div style={{ marginTop: 8, color: "#991b1b", fontSize: 12, fontWeight: 600 }}>
+                              {keystoreError}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -2737,9 +3066,18 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                             marginBottom: 14,
                           }}
                         >
-                          <strong>Step 1 Required:</strong> Click{" "}
-                          <strong>Generate Independent PQ Keys</strong> above (or restore a backup
-                          JSON) to unlock onchain SBT minting and vault deployment.
+                          <strong>Step 1 Required:</strong>{" "}
+                          {localKeystore ? (
+                            <>
+                              <strong>Unlock your Encrypted Local PQ Keystore</strong> above (or
+                              generate new keys) to mint SBTs or deploy a vault.
+                            </>
+                          ) : (
+                            <>
+                              Click <strong>Generate Independent PQ Keys</strong> above (or restore
+                              a backup JSON) to unlock onchain SBT minting and vault deployment.
+                            </>
+                          )}
                         </div>
                       )}
 
