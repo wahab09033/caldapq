@@ -13,6 +13,7 @@ import {
   Layers,
   LayoutDashboard,
   Lock,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -21,9 +22,10 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  UserCheck,
   Wallet,
 } from "lucide-react";
-import { isAddress, parseEther } from "ethers";
+import { getAddress, isAddress, keccak256, parseEther } from "ethers";
 import {
   AuthorizationRequest,
   buildAuthorizationPreview,
@@ -58,14 +60,17 @@ import {
 } from "../lib/wallet";
 import { CALDAPQ_DEPLOYMENTS } from "../lib/deployments";
 import {
+  configureVaultGuardiansOnchain,
   deployImmutableVaultOnchain,
   depositNativeToVaultOnchain,
   executeEmergencyFreezeOnchain,
   executeUnfreezeOnchain,
   executeWithdrawalOnchain,
   fetchHolderSbtStatus,
+  fetchVaultGuardianConfig,
   HolderSbtStatus,
   linkVaultToSbtOnchain,
+  LiveGuardianConfig,
   mintPQReadinessSbtOnchain,
 } from "../lib/onchainActions";
 import {
@@ -243,6 +248,28 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   // Recovery Centre state
   const [guardianApprovals, setGuardianApprovals] = useState(0);
   const [freezeBusy, setFreezeBusy] = useState(false);
+  const [liveGuardianConfig, setLiveGuardianConfig] = useState<LiveGuardianConfig | null>(null);
+  const [guardianConfigLoading, setGuardianConfigLoading] = useState(false);
+  const [guardianSaveBusy, setGuardianSaveBusy] = useState(false);
+  const [guardianEnableToggle, setGuardianEnableToggle] = useState(true);
+  const [guardianThresholdInput, setGuardianThresholdInput] = useState("2");
+  const [recoveryDelayHoursInput, setRecoveryDelayHoursInput] = useState("72");
+  const [challengePeriodHoursInput, setChallengePeriodHoursInput] = useState("24");
+  const [executionWindowHoursInput, setExecutionWindowHoursInput] = useState("72");
+  const [guardianRows, setGuardianRows] = useState<
+    Array<{
+      id: string;
+      guardian: string;
+      slhDsaPubKey: string;
+      generatedCred?: GeneratedCredential | null;
+    }>
+  >([
+    { id: "g-1", guardian: "", slhDsaPubKey: "", generatedCred: null },
+    { id: "g-2", guardian: "", slhDsaPubKey: "", generatedCred: null },
+    { id: "g-3", guardian: "", slhDsaPubKey: "", generatedCred: null },
+  ]);
+  const [guardianPassphrase, setGuardianPassphrase] = useState("");
+  const [guardianError, setGuardianError] = useState<string | null>(null);
 
   // Activity log (only real live events from this session)
   const [activityLog, setActivityLog] = useState<ActivityEntry[]>([]);
@@ -652,6 +679,8 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       setPolicyVersion(1n);
       setNextNonce(0n);
       setGuardianApprovals(0);
+      setLiveGuardianConfig(null);
+      setGuardianError(null);
     }
     setChainId(nextChain);
     if (wallet) {
@@ -694,6 +723,184 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
         });
     }
   }, [chainId]);
+
+  // Read live onchain guardian configuration whenever an active vault is attached
+  useEffect(() => {
+    if (!liveVault?.vault) {
+      setLiveGuardianConfig(null);
+      return;
+    }
+    let cancelled = false;
+    setGuardianConfigLoading(true);
+    void fetchVaultGuardianConfig(liveVault.vault as `0x${string}`, chainId)
+      .then((cfg) => {
+        if (cancelled) return;
+        setLiveGuardianConfig(cfg);
+        setRecoveryDelayHoursInput(String(Math.max(1, Math.round(cfg.recoveryDelaySec / 3600))));
+        setChallengePeriodHoursInput(
+          String(Math.max(0.5, Number((cfg.challengePeriodSec / 3600).toFixed(2))))
+        );
+        setExecutionWindowHoursInput(
+          String(Math.max(1, Math.round(cfg.executionWindowSec / 3600)))
+        );
+        if (cfg.enabled && cfg.guardians.length > 0) {
+          setGuardianEnableToggle(true);
+          setGuardianThresholdInput(String(cfg.threshold));
+          setGuardianRows(
+            cfg.guardians.map((g, idx) => ({
+              id: `onchain-g-${idx + 1}`,
+              guardian: g.guardian,
+              slhDsaPubKey: g.slhDsaPubKey,
+              generatedCred: null,
+            }))
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLiveGuardianConfig(null);
+      })
+      .finally(() => {
+        if (!cancelled) setGuardianConfigLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveVault?.vault, chainId]);
+
+  const handleGenerateGuardianSlhKey = async (rowId: string) => {
+    try {
+      const cred = await keyManagerRef.current.generateSlhDsaCredential();
+      const derivedAddr = getAddress("0x" + keccak256(cred.publicKey).slice(-40));
+      setGuardianRows((prev) =>
+        prev.map((row) =>
+          row.id === rowId
+            ? {
+                ...row,
+                guardian: row.guardian.trim() ? row.guardian : derivedAddr,
+                slhDsaPubKey: cred.publicKeyHex,
+                generatedCred: cred,
+              }
+            : row
+        )
+      );
+      setGuardianError(null);
+      pushToast(
+        `Generated SLH-DSA-128s key for guardian (${shortHex(cred.publicKeyHex)}). Export an encrypted backup before leaving.`
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Could not generate guardian SLH-DSA key.");
+    }
+  };
+
+  const handleDownloadGuardianBackup = async (
+    row: { id: string; guardian: string; slhDsaPubKey: string; generatedCred?: GeneratedCredential | null },
+    idx: number
+  ) => {
+    if (!row.generatedCred) {
+      pushToast("Generate a guardian SLH-DSA key in this row first.");
+      return;
+    }
+    const passCheck = validateBackupPassphrase(guardianPassphrase);
+    if (!passCheck.valid) {
+      const msg =
+        passCheck.error || "Enter an offline passphrase (min 10 chars) to encrypt the guardian key.";
+      setGuardianError(msg);
+      pushToast(msg);
+      return;
+    }
+    try {
+      const backup = await keyManagerRef.current.exportEncryptedBackup({
+        credential: row.generatedCred,
+        passphrase: guardianPassphrase,
+        label: `CaldaPQ Guardian #${idx + 1} (${shortHex(row.guardian || "unassigned")}) SLH-DSA-128s`,
+      });
+      const fname = `caldapq-guardian-${idx + 1}-slhdsa128s-${backup.fingerprint.slice(2, 10)}.json`;
+      downloadTextFile(fname, JSON.stringify(backup, null, 2), "application/json;charset=utf-8");
+      setGuardianError(null);
+      pushToast(`Downloaded encrypted backup ${fname} for Guardian #${idx + 1}.`);
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to encrypt guardian backup.");
+    }
+  };
+
+  const handleSaveGuardianConfigOnchain = async () => {
+    if (!liveVault) {
+      pushToast("Deploy or attach a live CaldaPQVault first.");
+      return;
+    }
+    if (!mlCred || !slhCred) {
+      const msg =
+        "Unlock or restore both your vault's ML-DSA-65 and SLH-DSA-128s keys in RAM first (Dual-PQ required).";
+      setGuardianError(msg);
+      pushToast(msg);
+      return;
+    }
+    const delayHrs = Number(recoveryDelayHoursInput);
+    const challengeHrs = Number(challengePeriodHoursInput);
+    const windowHrs = Number(executionWindowHoursInput);
+    const thresholdNum = guardianEnableToggle ? Number(guardianThresholdInput) : 0;
+
+    if (!Number.isFinite(delayHrs) || !Number.isFinite(challengeHrs) || !Number.isFinite(windowHrs)) {
+      const msg = "Enter valid numeric hours for recovery delay, challenge period, and execution window.";
+      setGuardianError(msg);
+      pushToast(msg);
+      return;
+    }
+
+    const recoveryDelaySec = Math.round(delayHrs * 3600);
+    const challengePeriodSec = Math.round(challengeHrs * 3600);
+    const executionWindowSec = Math.round(windowHrs * 3600);
+
+    setGuardianError(null);
+    setGuardianSaveBusy(true);
+    try {
+      const res = await configureVaultGuardiansOnchain({
+        vaultAddress: liveVault.vault as `0x${string}`,
+        chainId,
+        mlCred,
+        slhCred,
+        enableGuardians: guardianEnableToggle,
+        threshold: thresholdNum,
+        guardians: guardianEnableToggle
+          ? guardianRows.map((r) => ({
+              guardian: r.guardian.trim() as `0x${string}`,
+              slhDsaPubKey: r.slhDsaPubKey.trim() as `0x${string}`,
+            }))
+          : [],
+        recoveryDelaySec,
+        challengePeriodSec,
+        executionWindowSec,
+      });
+      setLiveGuardianConfig(res.config);
+      setPolicyVersion(res.newPolicyVersion);
+      setLastOnchainTx({
+        label: res.config.enabled
+          ? `Set ${res.config.threshold}-of-${res.config.guardians.length} PQ Guardians`
+          : "Disable PQ Guardians",
+        hash: res.txHash,
+      });
+      addActivity(
+        res.config.enabled
+          ? `Configured ${res.config.threshold}-of-${res.config.guardians.length} PQ Guardians Onchain`
+          : "Disabled PQ Guardians Onchain",
+        `Dual-PQ signed changeGuardianConfig · Policy v${res.newPolicyVersion.toString()} · tx ${shortHex(res.txHash)}`,
+        res.config.enabled ? `${res.config.threshold}/${res.config.guardians.length} Active` : "Disabled",
+        "emerald"
+      );
+      pushToast(
+        res.config.enabled
+          ? `Saved ${res.config.threshold}-of-${res.config.guardians.length} PQ Guardians on Chain ${chainId}!`
+          : `Disabled PQ Guardians on Chain ${chainId} (Policy v${res.newPolicyVersion.toString()}).`
+      );
+      await handleInspectLiveVault(liveVault.vault);
+    } catch (err: any) {
+      const msg = err?.message || "Onchain PQ Guardian update failed.";
+      setGuardianError(msg);
+      pushToast(msg);
+    } finally {
+      setGuardianSaveBusy(false);
+    }
+  };
 
   const handleSaveEncryptedLocalKeystore = async () => {
     if (!mlCred || !slhCred) {
@@ -845,6 +1052,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
           setExportedBackupJson("");
           setExportedFilename("");
           setSignedProof(null);
+          setGuardianRows((prev) => prev.map((r) => ({ ...r, generatedCred: null })));
           addActivity(
             "Auto-Wiped RAM PQ Keys (Inactivity Timeout)",
             `Zeroed all secret buffers after ${autoLockMinutes} minutes of inactivity.`,
@@ -1055,6 +1263,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     setExportedBackupJson("");
     setExportedFilename("");
     setSignedProof(null);
+    setGuardianRows((prev) => prev.map((r) => ({ ...r, generatedCred: null })));
     addActivity(
       "Wiped In-Memory PQ Secret Keys",
       "All tracked secret Uint8Array buffers zeroed via destroySessionKeyMaterial()",
@@ -3008,8 +3217,13 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                       },
                       {
                         step: "4. Set PQ Guardians",
-                        done: guardianApprovals > 0,
-                        note: "2-of-3 guardians rotate lost Cold key",
+                        done: Boolean(
+                          liveGuardianConfig?.enabled && liveGuardianConfig.guardians.length > 0
+                        ),
+                        note:
+                          liveGuardianConfig?.enabled && liveGuardianConfig.guardians.length > 0
+                            ? `${liveGuardianConfig.threshold}-of-${liveGuardianConfig.guardians.length} active on Chain ${chainId}`
+                            : "Configure 2-of-3 guardians in Recovery Centre",
                       },
                     ].map((item) => (
                       <div
@@ -3851,6 +4065,404 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                 </span>
               </div>
 
+              {/* LIVE ONCHAIN PQ GUARDIAN CONFIGURATION (changeGuardianConfig) */}
+              <div
+                style={{
+                  marginTop: 18,
+                  padding: 20,
+                  borderRadius: 16,
+                  background: "rgba(255,255,255,0.82)",
+                  border: "1px solid var(--border)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    flexWrap: "wrap",
+                    gap: 12,
+                    marginBottom: 14,
+                  }}
+                >
+                  <div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        fontWeight: 700,
+                        fontSize: 16,
+                      }}
+                    >
+                      <UserCheck size={18} color="#8b4d1d" />
+                      Configure PQ Guardians Onchain
+                    </div>
+                    <p className="field-desc" style={{ marginTop: 4 }}>
+                      Dual-PQ signed <code className="mono">changeGuardianConfig()</code> on X
+                      Layer Chain {chainId}. Registers independent{" "}
+                      <code className="mono">SLH-DSA-128s</code> guardian keys and timelock bounds
+                      directly on your vault, incrementing <code className="mono">policyVersion</code>.
+                    </p>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className="badge badge-copper">Dual-PQ Required (ML + SLH)</span>
+                    {liveVault ? (
+                      <span
+                        className={
+                          liveGuardianConfig?.enabled ? "badge badge-emerald" : "badge badge-unknown"
+                        }
+                      >
+                        {guardianConfigLoading
+                          ? "Reading Chain..."
+                          : liveGuardianConfig?.enabled
+                            ? `Active: ${liveGuardianConfig.threshold}-of-${liveGuardianConfig.guardians.length} Guardians`
+                            : "Guardians Disabled Onchain"}
+                      </span>
+                    ) : (
+                      <span className="badge badge-unknown">No Vault Attached</span>
+                    )}
+                  </div>
+                </div>
+
+                {!liveVault ? (
+                  <div
+                    style={{
+                      padding: 14,
+                      borderRadius: 12,
+                      background: "rgba(247,243,236,0.9)",
+                      border: "1px solid var(--border)",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: 13, color: "var(--ink-soft)" }}>
+                      Deploy or attach a live <code className="mono">CaldaPQVault</code> on Chain{" "}
+                      {chainId} first so your guardian set can be written onchain.
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        onSelectTab("vaults");
+                        setVaultSubtab("keys");
+                      }}
+                    >
+                      Go to Vault Setup <ArrowRight size={13} />
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: 10,
+                        padding: "10px 14px",
+                        borderRadius: 12,
+                        background: "rgba(247,243,236,0.85)",
+                        border: "1px solid var(--border)",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <div className="mono">
+                        Target Vault: <strong>{shortHex(liveVault.vault)}</strong> · Policy v
+                        {liveVault.policyVersion} ·{" "}
+                        {liveGuardianConfig?.enabled
+                          ? `Delay ${Math.round(liveGuardianConfig.recoveryDelaySec / 3600)}h / Challenge ${Number((liveGuardianConfig.challengePeriodSec / 3600).toFixed(1))}h / Window ${Math.round(liveGuardianConfig.executionWindowSec / 3600)}h`
+                          : "No guardians configured onchain yet"}
+                      </div>
+                      <label
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 8,
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={guardianEnableToggle}
+                          onChange={(e) => {
+                            setGuardianEnableToggle(e.target.checked);
+                            setGuardianError(null);
+                          }}
+                        />
+                        Enable PQ Guardians on Vault
+                      </label>
+                    </div>
+
+                    {/* Recovery Bounds (ADR-005) */}
+                    <div className="desk-grid-4">
+                      <div className="field">
+                        <label className="field-label" htmlFor="g-threshold">
+                          Threshold (k of {guardianRows.length})
+                        </label>
+                        <input
+                          id="g-threshold"
+                          type="number"
+                          min={1}
+                          max={Math.max(1, guardianRows.length)}
+                          className="field-input mono"
+                          disabled={!guardianEnableToggle}
+                          value={guardianEnableToggle ? guardianThresholdInput : "0"}
+                          onChange={(e) => setGuardianThresholdInput(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="g-delay">
+                          Recovery Delay (1 to 720h)
+                        </label>
+                        <input
+                          id="g-delay"
+                          type="number"
+                          min={1}
+                          max={720}
+                          className="field-input mono"
+                          value={recoveryDelayHoursInput}
+                          onChange={(e) => setRecoveryDelayHoursInput(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="g-challenge">
+                          Challenge Window (0.5h to delay)
+                        </label>
+                        <input
+                          id="g-challenge"
+                          type="number"
+                          min={0.5}
+                          step={0.5}
+                          max={720}
+                          className="field-input mono"
+                          value={challengePeriodHoursInput}
+                          onChange={(e) => setChallengePeriodHoursInput(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="g-window">
+                          Execution Window (1 to 720h)
+                        </label>
+                        <input
+                          id="g-window"
+                          type="number"
+                          min={1}
+                          max={720}
+                          className="field-input mono"
+                          value={executionWindowHoursInput}
+                          onChange={(e) => setExecutionWindowHoursInput(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    {guardianEnableToggle && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 8,
+                          }}
+                        >
+                          <div style={{ fontSize: 13, fontWeight: 600 }}>
+                            Guardian Directory ({guardianRows.length} / 15 max)
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            disabled={guardianRows.length >= 15}
+                            onClick={() =>
+                              setGuardianRows((prev) => [
+                                ...prev,
+                                {
+                                  id: `g-${Date.now()}-${prev.length + 1}`,
+                                  guardian: "",
+                                  slhDsaPubKey: "",
+                                  generatedCred: null,
+                                },
+                              ])
+                            }
+                          >
+                            <Plus size={13} /> Add Guardian
+                          </button>
+                        </div>
+
+                        {guardianRows.map((row, idx) => (
+                          <div
+                            key={row.id}
+                            style={{
+                              padding: 12,
+                              borderRadius: 12,
+                              background: "rgba(247,243,236,0.65)",
+                              border: "1px solid var(--border)",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 8,
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                flexWrap: "wrap",
+                                gap: 8,
+                              }}
+                            >
+                              <strong style={{ fontSize: 12.5 }}>Guardian #{idx + 1}</strong>
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  onClick={() => void handleGenerateGuardianSlhKey(row.id)}
+                                >
+                                  <KeyRound size={12} /> Generate SLH Key
+                                </button>
+                                {row.generatedCred && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline btn-sm"
+                                    onClick={() => void handleDownloadGuardianBackup(row, idx)}
+                                  >
+                                    <Download size={12} /> Download Encrypted .json
+                                  </button>
+                                )}
+                                {guardianRows.length > 1 && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline btn-sm"
+                                    aria-label={`Remove Guardian ${idx + 1}`}
+                                    onClick={() =>
+                                      setGuardianRows((prev) =>
+                                        prev.filter((item) => item.id !== row.id)
+                                      )
+                                    }
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="desk-grid-2">
+                              <input
+                                type="text"
+                                className="field-input mono"
+                                value={row.guardian}
+                                onChange={(e) =>
+                                  setGuardianRows((prev) =>
+                                    prev.map((item) =>
+                                      item.id === row.id
+                                        ? { ...item, guardian: e.target.value }
+                                        : item
+                                    )
+                                  )
+                                }
+                                placeholder="Guardian EVM identifier (0x... 40 hex chars)"
+                              />
+                              <input
+                                type="text"
+                                className="field-input mono"
+                                value={row.slhDsaPubKey}
+                                onChange={(e) =>
+                                  setGuardianRows((prev) =>
+                                    prev.map((item) =>
+                                      item.id === row.id
+                                        ? { ...item, slhDsaPubKey: e.target.value }
+                                        : item
+                                    )
+                                  )
+                                }
+                                placeholder="SLH-DSA-128s 32-byte public key (0x... 64 hex chars)"
+                              />
+                            </div>
+                          </div>
+                        ))}
+
+                        {guardianRows.some((r) => Boolean(r.generatedCred)) && (
+                          <div
+                            style={{
+                              padding: 12,
+                              borderRadius: 12,
+                              background: "rgba(180,83,9,0.08)",
+                              border: "1px solid rgba(180,83,9,0.28)",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 8,
+                            }}
+                          >
+                            <div style={{ fontSize: 12.5, color: "#7c2d12" }}>
+                              <strong>Offline Guardian Backup:</strong> Set a passphrase (10+
+                              chars) below and click <strong>Download Encrypted .json</strong> on
+                              each generated guardian row before handing it off. In production,
+                              guardians can also generate keys on their own device and share only
+                              their 32-byte public key.
+                            </div>
+                            <input
+                              type="password"
+                              className="field-input"
+                              style={{ maxWidth: 380 }}
+                              value={guardianPassphrase}
+                              onChange={(e) => setGuardianPassphrase(e.target.value)}
+                              placeholder="Passphrase to encrypt downloaded guardian .json (min 10 chars)"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {guardianError && (
+                      <div
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: 10,
+                          background: "rgba(185,28,28,0.08)",
+                          border: "1px solid rgba(185,28,28,0.28)",
+                          color: "#991b1b",
+                          fontSize: 12.5,
+                        }}
+                      >
+                        {guardianError}
+                      </div>
+                    )}
+
+                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={guardianSaveBusy || vaultState !== "ACTIVE"}
+                        onClick={() => void handleSaveGuardianConfigOnchain()}
+                      >
+                        <ShieldCheck size={15} />
+                        {guardianSaveBusy
+                          ? "Signing Dual-PQ & Broadcasting..."
+                          : guardianEnableToggle
+                            ? `Sign Dual-PQ & Save Guardians on Chain ${chainId}`
+                            : `Sign Dual-PQ & Disable Guardians on Chain ${chainId}`}
+                      </button>
+                      {(!mlCred || !slhCred) && (
+                        <span style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>
+                          Unlock your vault's ML-DSA-65 + SLH-DSA-128s keys in Vaults &gt; Key
+                          Lifecycle to sign.
+                        </span>
+                      )}
+                      {vaultState !== "ACTIVE" && (
+                        <span style={{ fontSize: 12.5, color: "#991b1b" }}>
+                          Vault must be ACTIVE (not FROZEN) to change guardian configuration.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="desk-grid-2" style={{ marginTop: 18 }}>
                 <div
                   style={{
@@ -3900,8 +4512,11 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                     border: "1px solid var(--border)",
                   }}
                 >
-                  <div style={{ fontWeight: 700, fontSize: 14 }}>
-                    Independent Guardian Recovery (SLH Compromised Route)
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <div style={{ fontWeight: 700, fontSize: 14 }}>
+                      Independent Guardian Recovery (SLH Compromised Route)
+                    </div>
+                    <span className="badge badge-unknown">Interactive Walkthrough</span>
                   </div>
                   <p className="field-desc" style={{ margin: "6px 0 12px" }}>
                     Snapshotted PQ guardians (2-of-3 threshold) can rotate compromised SLH keys

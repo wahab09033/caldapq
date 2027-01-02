@@ -1,12 +1,15 @@
 import {
+  AbiCoder,
   BrowserProvider,
   Contract,
   Interface,
   JsonRpcProvider,
   formatEther,
+  getAddress,
   getBytes,
   hexlify,
   id,
+  isAddress,
   keccak256,
   parseEther,
   randomBytes,
@@ -67,14 +70,23 @@ export const VAULT_ABI = [
   "function policyVersion() view returns (uint64)",
   "function nextOperationNonce() view returns (uint256)",
   "function frozen() view returns (bool)",
+  "function guardiansEnabled() view returns (bool)",
+  "function guardianThreshold() view returns (uint16)",
+  "function recoveryDelay() view returns (uint64)",
+  "function challengePeriod() view returns (uint64)",
+  "function executionWindow() view returns (uint64)",
+  "function getGuardians() view returns (address[])",
+  "function guardianSlhPubKey(address guardian) view returns (bytes32)",
   "function assetPolicies(address asset) view returns (bool enabled, uint256 dualApprovalThreshold, uint256 perTxLimit, uint256 periodLimit, uint64 periodDuration, bool requireDualApprovalAboveThreshold)",
   "function computeAuthorizationDigest(uint8 opType, address asset, address recipient, uint256 amount, bytes32 operationDataHash, uint256 nonce, uint64 policyVer, uint64 validAfter, uint64 deadline) view returns (bytes32)",
   "function withdrawNative(address recipient, uint256 amount, uint64 validAfter, uint64 deadline, bytes mlDsaPubKey, bytes mlDsaSig, bytes slhDsaSig)",
   "function changeAssetPolicy(address asset, tuple(bool enabled, uint256 dualApprovalThreshold, uint256 perTxLimit, uint256 periodLimit, uint64 periodDuration, bool requireDualApprovalAboveThreshold) newPolicy, uint64 validAfter, uint64 deadline, bytes mlDsaPubKey, bytes mlDsaSig, bytes slhDsaSig)",
+  "function changeGuardianConfig(bool enableGuardians, uint16 newThreshold, tuple(address guardian, bytes32 slhDsaPubKey)[] newGuardians, uint64 newRecoveryDelay, uint64 newChallengePeriod, uint64 newExecutionWindow, uint64 validAfter, uint64 deadline, bytes mlDsaPubKey, bytes mlDsaSig, bytes slhDsaSig)",
   "function emergencyFreeze(bytes32 reasonHash, uint64 validAfter, uint64 deadline, bytes slhDsaSig)",
   "function unfreeze(bytes32 recoveryProposalId, uint64 validAfter, uint64 deadline, bytes slhDsaSig)",
   "error VaultFrozen()",
   "error VaultNotFrozen()",
+  "error ActiveRecoveryBlocksAction()",
   "error InvalidMlDsaKeyHash()",
   "error InvalidMlDsaSignature()",
   "error InvalidSlhDsaSignature()",
@@ -82,6 +94,8 @@ export const VAULT_ABI = [
   "error ExceedsPeriodLimit()",
   "error NativeTransferFailed()",
   "error InvalidAssetPolicy()",
+  "error InvalidGuardianConfig()",
+  "error InvalidRecoveryBounds()",
   "error AuthExpired()",
   "error AuthNotYetValid()",
 ];
@@ -136,6 +150,12 @@ export function formatOnchainError(err: any, fallback: string): string {
             "Invalid spending policy: ensure Dual Threshold <= Per-Tx Limit <= 24h Limit and all > 0.",
           VaultFrozen: "Vault is FROZEN onchain. Sign SLH-DSA Unfreeze first.",
           VaultNotFrozen: "Vault is already ACTIVE onchain.",
+          ActiveRecoveryBlocksAction:
+            "An active recovery proposal currently blocks this action.",
+          InvalidGuardianConfig:
+            "Invalid guardian config: use unique non-zero addresses, unique 32-byte SLH-DSA public keys, and 1 <= threshold <= guardian count.",
+          InvalidRecoveryBounds:
+            "Invalid recovery bounds: delay must be 1h to 30d, challenge 30m to delay, and execution window 1h to 30d.",
           InvalidMlDsaKeyHash:
             "Your RAM ML-DSA-65 key does not match this vault's onchain mlDsaPubKeyHash.",
           InvalidMlDsaSignature: "ML-DSA-65 signature failed onchain precompile verification.",
@@ -697,5 +717,273 @@ export async function executeUnfreezeOnchain(params: {
     return { txHash: receipt?.hash || tx.hash };
   } catch (err) {
     throw new Error(formatOnchainError(err, "Onchain Unfreeze failed."));
+  }
+}
+
+export interface GuardianEntry {
+  guardian: `0x${string}`;
+  slhDsaPubKey: `0x${string}`;
+}
+
+export interface LiveGuardianConfig {
+  enabled: boolean;
+  threshold: number;
+  recoveryDelaySec: number;
+  challengePeriodSec: number;
+  executionWindowSec: number;
+  guardians: GuardianEntry[];
+}
+
+export async function fetchVaultGuardianConfig(
+  vaultAddress: `0x${string}`,
+  chainId: 196 | 1952
+): Promise<LiveGuardianConfig> {
+  const rProv = readProvider(chainId);
+  const vaultRead = new Contract(vaultAddress, VAULT_ABI, rProv);
+  const [enabled, threshold, delay, challenge, execWindow, guardianAddrs] = await Promise.all([
+    vaultRead.guardiansEnabled(),
+    vaultRead.guardianThreshold(),
+    vaultRead.recoveryDelay(),
+    vaultRead.challengePeriod(),
+    vaultRead.executionWindow(),
+    vaultRead.getGuardians(),
+  ]);
+
+  const addrs = (guardianAddrs as string[]).map((a) => getAddress(a) as `0x${string}`);
+  const keys = await Promise.all(addrs.map((a) => vaultRead.guardianSlhPubKey(a)));
+  const guardians: GuardianEntry[] = addrs.map((guardian, idx) => ({
+    guardian,
+    slhDsaPubKey: String(keys[idx]) as `0x${string}`,
+  }));
+
+  return {
+    enabled: Boolean(enabled),
+    threshold: Number(threshold),
+    recoveryDelaySec: Number(delay),
+    challengePeriodSec: Number(challenge),
+    executionWindowSec: Number(execWindow),
+    guardians,
+  };
+}
+
+export async function configureVaultGuardiansOnchain(params: {
+  vaultAddress: `0x${string}`;
+  chainId: 196 | 1952;
+  mlCred: GeneratedCredential;
+  slhCred: GeneratedCredential;
+  enableGuardians: boolean;
+  threshold: number;
+  guardians: GuardianEntry[];
+  recoveryDelaySec: number;
+  challengePeriodSec: number;
+  executionWindowSec: number;
+}): Promise<{ txHash: string; newPolicyVersion: bigint; config: LiveGuardianConfig }> {
+  try {
+    const MIN_DELAY = 3600;
+    const MAX_DELAY = 30 * 86400;
+    const MIN_CHALLENGE = 1800;
+    const MIN_WINDOW = 3600;
+    const MAX_WINDOW = 30 * 86400;
+
+    if (
+      !Number.isInteger(params.recoveryDelaySec) ||
+      params.recoveryDelaySec < MIN_DELAY ||
+      params.recoveryDelaySec > MAX_DELAY
+    ) {
+      throw new Error("Recovery delay must be between 1 hour (3600s) and 30 days.");
+    }
+    if (
+      !Number.isInteger(params.challengePeriodSec) ||
+      params.challengePeriodSec < MIN_CHALLENGE ||
+      params.challengePeriodSec > params.recoveryDelaySec
+    ) {
+      throw new Error("Challenge period must be between 30 minutes (1800s) and recovery delay.");
+    }
+    if (
+      !Number.isInteger(params.executionWindowSec) ||
+      params.executionWindowSec < MIN_WINDOW ||
+      params.executionWindowSec > MAX_WINDOW
+    ) {
+      throw new Error("Execution window must be between 1 hour (3600s) and 30 days.");
+    }
+
+    let normalizedThreshold = 0;
+    let normalizedGuardians: GuardianEntry[] = [];
+
+    if (params.enableGuardians) {
+      if (params.guardians.length === 0 || params.guardians.length > 15) {
+        throw new Error("Add between 1 and 15 guardians when enabling PQ Guardians.");
+      }
+      if (
+        !Number.isInteger(params.threshold) ||
+        params.threshold < 1 ||
+        params.threshold > params.guardians.length
+      ) {
+        throw new Error(
+          `Guardian threshold must be between 1 and ${params.guardians.length}.`
+        );
+      }
+
+      const seenAddrs = new Set<string>();
+      const seenKeys = new Set<string>();
+      normalizedGuardians = params.guardians.map((g, i) => {
+        const cleanAddr = g.guardian.trim();
+        const cleanKey = g.slhDsaPubKey.trim();
+        if (!isAddress(cleanAddr) || cleanAddr.toLowerCase() === ZERO_ADDRESS) {
+          throw new Error(`Guardian #${i + 1}: enter a valid non-zero EVM address.`);
+        }
+        if (!/^0x[0-9a-fA-F]{64}$/.test(cleanKey) || cleanKey.toLowerCase() === ZERO_BYTES32) {
+          throw new Error(
+            `Guardian #${i + 1}: SLH-DSA-128s public key must be a non-zero 32-byte hex string (0x + 64 hex chars).`
+          );
+        }
+        const checksummed = getAddress(cleanAddr) as `0x${string}`;
+        const lowerAddr = checksummed.toLowerCase();
+        const lowerKey = cleanKey.toLowerCase() as `0x${string}`;
+        if (seenAddrs.has(lowerAddr)) {
+          throw new Error(`Duplicate guardian address detected at row #${i + 1}.`);
+        }
+        if (seenKeys.has(lowerKey)) {
+          throw new Error(`Duplicate SLH-DSA public key detected at row #${i + 1}.`);
+        }
+        seenAddrs.add(lowerAddr);
+        seenKeys.add(lowerKey);
+        return { guardian: checksummed, slhDsaPubKey: cleanKey as `0x${string}` };
+      });
+      normalizedThreshold = params.threshold;
+    }
+
+    const { signer, address: relayer } = await getReadySigner(params.chainId);
+    const rProv = readProvider(params.chainId);
+    const vaultRead = new Contract(params.vaultAddress, VAULT_ABI, rProv);
+
+    const [onchainMlHash, onchainSlhKey, nonce, policyVer, isFrozen, block] = await Promise.all([
+      vaultRead.mlDsaPubKeyHash(),
+      vaultRead.slhDsaPubKey(),
+      vaultRead.nextOperationNonce(),
+      vaultRead.policyVersion(),
+      vaultRead.frozen(),
+      rProv.getBlock("latest"),
+    ]);
+
+    if (isFrozen) {
+      throw new Error("Vault is FROZEN onchain. Sign SLH-DSA Unfreeze before updating guardians.");
+    }
+    if (String(onchainMlHash).toLowerCase() !== params.mlCred.fingerprint.toLowerCase()) {
+      throw new Error(
+        "Your RAM ML-DSA-65 key does not match this deployed vault's onchain mlDsaPubKeyHash."
+      );
+    }
+    if (String(onchainSlhKey).toLowerCase() !== params.slhCred.publicKeyHex.toLowerCase()) {
+      throw new Error(
+        "Your RAM SLH-DSA-128s cold key does not match this deployed vault's onchain slhDsaPubKey."
+      );
+    }
+
+    const now = BigInt(block?.timestamp ?? Math.floor(Date.now() / 1000));
+    const validAfter = now - 60n;
+    const deadline = now + 3600n;
+    const delayBig = BigInt(params.recoveryDelaySec);
+    const challengeBig = BigInt(params.challengePeriodSec);
+    const windowBig = BigInt(params.executionWindowSec);
+
+    const coder = AbiCoder.defaultAbiCoder();
+    const opHash = keccak256(
+      coder.encode(
+        [
+          "bool",
+          "uint16",
+          "tuple(address guardian, bytes32 slhDsaPubKey)[]",
+          "uint64",
+          "uint64",
+          "uint64",
+        ],
+        [
+          params.enableGuardians,
+          normalizedThreshold,
+          normalizedGuardians.map((g) => [g.guardian, g.slhDsaPubKey]),
+          delayBig,
+          challengeBig,
+          windowBig,
+        ]
+      )
+    );
+
+    const digestHex: string = await vaultRead.computeAuthorizationDigest(
+      OperationType.ChangeGuardianConfig,
+      ZERO_ADDRESS,
+      ZERO_ADDRESS,
+      0n,
+      opHash,
+      nonce,
+      policyVer,
+      validAfter,
+      deadline
+    );
+    const digestBytes = getBytes(digestHex);
+    const mlSig = signDigestMlDsa65(digestBytes, params.mlCred.secretKey, params.mlCred.publicKey);
+    const slhSig = signDigestSlhDsa128s(
+      digestBytes,
+      params.slhCred.secretKey,
+      params.slhCred.publicKey
+    );
+
+    await vaultRead.changeGuardianConfig.staticCall(
+      params.enableGuardians,
+      normalizedThreshold,
+      normalizedGuardians,
+      delayBig,
+      challengeBig,
+      windowBig,
+      validAfter,
+      deadline,
+      params.mlCred.publicKey,
+      mlSig,
+      slhSig,
+      { from: relayer }
+    );
+    const estGas = await vaultRead.changeGuardianConfig.estimateGas(
+      params.enableGuardians,
+      normalizedThreshold,
+      normalizedGuardians,
+      delayBig,
+      challengeBig,
+      windowBig,
+      validAfter,
+      deadline,
+      params.mlCred.publicKey,
+      mlSig,
+      slhSig,
+      { from: relayer }
+    );
+    const gasLimit = (estGas * 125n) / 100n;
+
+    const vaultWrite = new Contract(params.vaultAddress, VAULT_ABI, signer);
+    const tx = await vaultWrite.changeGuardianConfig(
+      params.enableGuardians,
+      normalizedThreshold,
+      normalizedGuardians,
+      delayBig,
+      challengeBig,
+      windowBig,
+      validAfter,
+      deadline,
+      params.mlCred.publicKey,
+      mlSig,
+      slhSig,
+      { gasLimit }
+    );
+    const receipt = await tx.wait();
+    const [updatedVer, config] = await Promise.all([
+      vaultRead.policyVersion(),
+      fetchVaultGuardianConfig(params.vaultAddress, params.chainId),
+    ]);
+    return {
+      txHash: receipt?.hash || tx.hash,
+      newPolicyVersion: BigInt(updatedVer),
+      config,
+    };
+  } catch (err) {
+    throw new Error(formatOnchainError(err, "Onchain PQ Guardian configuration failed."));
   }
 }

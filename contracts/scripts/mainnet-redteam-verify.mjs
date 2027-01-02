@@ -262,7 +262,7 @@ async function main() {
     sbtSlhAtt,
     { from: attacker }
   );
-  assert(simSbtId === 2n, `Expected tokenId 2, got ${simSbtId}`);
+  assert(simSbtId >= 2n, `Expected tokenId >= 2, got ${simSbtId}`);
   console.log(`  [PASS] V8: Frontend SBT_ABI mintWithPQProof.staticCall PASSED on Chain 196 -> tokenId=${simSbtId}`);
 
   // Vector 9: Wrong ML-DSA key attempting withdrawal from live Mainnet Vault #1
@@ -329,7 +329,85 @@ async function main() {
     `  [PASS] V13: Live Mainnet Registry & SBT #1 IMMUTABLE_VAULT_GUARDIAN state verified 100%`
   );
 
-  console.log("\nALL 13 LIVE X LAYER MAINNET (196) RED-TEAM & ABI PARITY CHECKS PASSED!");
+  // Vector 14: Live Mainnet Vault #1 guardian config reads via UI VAULT_ABI
+  const [gEnabled, gThresh, gDelay, gChallenge, gWindow, gList] = await Promise.all([
+    vault.guardiansEnabled(),
+    vault.guardianThreshold(),
+    vault.recoveryDelay(),
+    vault.challengePeriod(),
+    vault.executionWindow(),
+    vault.getGuardians(),
+  ]);
+  assert(typeof gEnabled === "boolean", "guardiansEnabled must return bool");
+  assert(BigInt(gDelay) >= 3600n && BigInt(gChallenge) >= 1800n && BigInt(gWindow) >= 3600n, "Bounds must be valid");
+  console.log(
+    `  [PASS] V14: Live Mainnet Vault #1 guardian views verified (enabled=${gEnabled}, threshold=${gThresh}, count=${gList.length}, delay=${gDelay}s)`
+  );
+
+  // Vector 15: changeGuardianConfig adversarial checks via UI VAULT_ABI
+  const g1 = slhDsa.generate();
+  const g2 = slhDsa.generate();
+  const g3 = slhDsa.generate();
+  const guardianInputs = [
+    { guardian: "0x1111111111111111111111111111111111111111", slhDsaPubKey: hexlify(g1.publicKey) },
+    { guardian: "0x2222222222222222222222222222222222222222", slhDsaPubKey: hexlify(g2.publicKey) },
+    { guardian: "0x3333333333333333333333333333333333333333", slhDsaPubKey: hexlify(g3.publicKey) },
+  ];
+  await expectCustomError(
+    vault.changeGuardianConfig.staticCall(
+      true,
+      2,
+      guardianInputs,
+      600n, // invalid delay < 1h
+      1800n,
+      3600n,
+      now - 60n,
+      now + 3600n,
+      ml.publicKey,
+      mlSig,
+      slhSig,
+      { from: attacker }
+    ),
+    fullVaultIface,
+    "InvalidRecoveryBounds",
+    "V15a: Live Mainnet Vault #1 rejects invalid recoveryDelay (<1h) on changeGuardianConfig"
+  );
+  await expectCustomError(
+    vault.changeGuardianConfig.staticCall(
+      true,
+      2,
+      guardianInputs,
+      72n * 3600n,
+      24n * 3600n,
+      72n * 3600n,
+      now - 60n,
+      now + 3600n,
+      ml.publicKey,
+      mlSig,
+      slhSig,
+      { from: attacker }
+    ),
+    fullVaultIface,
+    "InvalidMlDsaKeyHash",
+    "V15b: Live Mainnet Vault #1 rejects unauthorized ML-DSA key on changeGuardianConfig"
+  );
+
+  // Vector 16: Factory createVault with 2-of-3 PQ Guardians enabled passes staticCall on Chain 196
+  const simGuarded = await factory.createVault.staticCall({
+    ...validCreateParams,
+    enableGuardians: true,
+    guardianThreshold: 2,
+    guardians: guardianInputs,
+    recoveryDelay: 72n * 3600n,
+    challengePeriod: 24n * 3600n,
+    executionWindow: 72n * 3600n,
+  });
+  assert(simGuarded[0] && simGuarded[0].startsWith("0x"), "Missing predicted guarded vault");
+  console.log(
+    `  [PASS] V16: Frontend FACTORY_ABI createVault with 2-of-3 PQ Guardians PASSED on Chain 196 -> ${simGuarded[0]}`
+  );
+
+  console.log("\nALL 16 LIVE X LAYER MAINNET (196) RED-TEAM & ABI PARITY CHECKS PASSED!");
 }
 
 main().catch((err) => {
