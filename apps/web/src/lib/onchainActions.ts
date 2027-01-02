@@ -271,8 +271,9 @@ export async function mintPQReadinessSbtOnchain(params: {
       params.slhCred.publicKey
     );
 
-    // Pre-flight simulation on reliable RPC so user gets instant clear error before wallet popup
-    const sbtRead = new Contract(params.sbtAddress, SBT_ABI, readProvider(params.chainId));
+    // Pre-flight simulation + reliable RPC gas estimation (bypasses wallet proxy eth_estimateGas choke on large PQ calldata!)
+    const rProv = readProvider(params.chainId);
+    const sbtRead = new Contract(params.sbtAddress, SBT_ABI, rProv);
     await sbtRead.mintWithPQProof.staticCall(
       params.mlCred.publicKey,
       mlSig,
@@ -280,13 +281,22 @@ export async function mintPQReadinessSbtOnchain(params: {
       slhSig,
       { from: holder }
     );
+    const estGas = await sbtRead.mintWithPQProof.estimateGas(
+      params.mlCred.publicKey,
+      mlSig,
+      params.slhCred.publicKey,
+      slhSig,
+      { from: holder }
+    );
+    const gasLimit = (estGas * 125n) / 100n;
 
     const sbt = new Contract(params.sbtAddress, SBT_ABI, signer);
     const tx = await sbt.mintWithPQProof(
       params.mlCred.publicKey,
       mlSig,
       params.slhCred.publicKey,
-      slhSig
+      slhSig,
+      { gasLimit }
     );
     const receipt = await tx.wait();
     const status = await fetchHolderSbtStatus(params.sbtAddress, holder, params.chainId);
@@ -308,9 +318,13 @@ export async function linkVaultToSbtOnchain(params: {
     const { signer, address: holder } = await getReadySigner(params.chainId);
     const sbtRead = new Contract(params.sbtAddress, SBT_ABI, readProvider(params.chainId));
     await sbtRead.linkVerifiedVault.staticCall(params.vaultAddress, { from: holder });
+    const estGas = await sbtRead.linkVerifiedVault.estimateGas(params.vaultAddress, {
+      from: holder,
+    });
+    const gasLimit = (estGas * 125n) / 100n;
 
     const sbt = new Contract(params.sbtAddress, SBT_ABI, signer);
-    const tx = await sbt.linkVerifiedVault(params.vaultAddress);
+    const tx = await sbt.linkVerifiedVault(params.vaultAddress, { gasLimit });
     const receipt = await tx.wait();
     const status = await fetchHolderSbtStatus(params.sbtAddress, holder, params.chainId);
     return {
@@ -385,13 +399,17 @@ export async function deployImmutableVaultOnchain(params: {
       executionWindow: 3600n,
     };
 
-    // Pre-flight staticCall simulation on reliable RPC before prompting OKX Wallet
-    const simResult = await factoryRead.createVault.staticCall(createArgs, { from: creator });
+    // Pre-flight staticCall + reliable RPC estimateGas (avoids browser wallet proxy choking on 5.6M gas / 13.8KB PQ calldata!)
+    const [simResult, estGas] = await Promise.all([
+      factoryRead.createVault.staticCall(createArgs, { from: creator }),
+      factoryRead.createVault.estimateGas(createArgs, { from: creator }),
+    ]);
     const predictedVault = String(simResult[0]) as `0x${string}`;
     const predictedAdapter = String(simResult[1]) as `0x${string}`;
+    const gasLimit = (estGas * 120n) / 100n;
 
     const factoryWrite = new Contract(params.factoryAddress, FACTORY_ABI, signer);
-    const tx = await factoryWrite.createVault(createArgs);
+    const tx = await factoryWrite.createVault(createArgs, { gasLimit });
     const receipt = await tx.wait();
 
     // Parse exact VaultCreated event from receipt logs (eliminates concurrent vaultCount race!)
@@ -520,6 +538,17 @@ export async function executeWithdrawalOnchain(params: {
       slhSig,
       { from: relayer }
     );
+    const estGas = await vaultRead.withdrawNative.estimateGas(
+      params.recipient,
+      amount,
+      validAfter,
+      deadline,
+      params.mlCred.publicKey,
+      mlSig,
+      slhSig,
+      { from: relayer }
+    );
+    const gasLimit = (estGas * 125n) / 100n;
 
     const vaultWrite = new Contract(params.vaultAddress, VAULT_ABI, signer);
     const tx = await vaultWrite.withdrawNative(
@@ -529,7 +558,8 @@ export async function executeWithdrawalOnchain(params: {
       deadline,
       params.mlCred.publicKey,
       mlSig,
-      slhSig
+      slhSig,
+      { gasLimit }
     );
     const receipt = await tx.wait();
     return { txHash: receipt?.hash || tx.hash, requiresDual };
@@ -587,8 +617,18 @@ export async function executeEmergencyFreezeOnchain(params: {
     await vaultRead.emergencyFreeze.staticCall(reasonHash, validAfter, deadline, slhSig, {
       from: relayer,
     });
+    const estGas = await vaultRead.emergencyFreeze.estimateGas(
+      reasonHash,
+      validAfter,
+      deadline,
+      slhSig,
+      { from: relayer }
+    );
+    const gasLimit = (estGas * 125n) / 100n;
     const vaultWrite = new Contract(params.vaultAddress, VAULT_ABI, signer);
-    const tx = await vaultWrite.emergencyFreeze(reasonHash, validAfter, deadline, slhSig);
+    const tx = await vaultWrite.emergencyFreeze(reasonHash, validAfter, deadline, slhSig, {
+      gasLimit,
+    });
     const receipt = await tx.wait();
     return { txHash: receipt?.hash || tx.hash };
   } catch (err) {
@@ -643,8 +683,16 @@ export async function executeUnfreezeOnchain(params: {
     await vaultRead.unfreeze.staticCall(ZERO_BYTES32, validAfter, deadline, slhSig, {
       from: relayer,
     });
+    const estGas = await vaultRead.unfreeze.estimateGas(
+      ZERO_BYTES32,
+      validAfter,
+      deadline,
+      slhSig,
+      { from: relayer }
+    );
+    const gasLimit = (estGas * 125n) / 100n;
     const vaultWrite = new Contract(params.vaultAddress, VAULT_ABI, signer);
-    const tx = await vaultWrite.unfreeze(ZERO_BYTES32, validAfter, deadline, slhSig);
+    const tx = await vaultWrite.unfreeze(ZERO_BYTES32, validAfter, deadline, slhSig, { gasLimit });
     const receipt = await tx.wait();
     return { txHash: receipt?.hash || tx.hash };
   } catch (err) {
