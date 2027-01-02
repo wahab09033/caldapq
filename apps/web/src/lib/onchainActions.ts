@@ -39,14 +39,18 @@ export const SBT_ABI = [
   "function getHolderRecord(address holder) view returns (uint256 tokenId, tuple(address holder, bytes32 mlDsaPubKeyHash, bytes32 slhDsaPubKey, address linkedVault, uint64 mintedAt, uint64 upgradedAt, uint8 tier) record)",
   "function tokenURI(uint256 tokenId) view returns (string)",
   "function computeMintChallenge(address holder, bytes32 mlDsaPubKeyHash, bytes32 slhDsaPubKeyHash) view returns (bytes32)",
+  "function computeVaultLinkChallenge(address holder, address vault, bytes32 mlDsaPubKeyHash, bytes32 slhDsaPubKeyHash) view returns (bytes32)",
+  "function vaultAlreadyLinked(address vault) view returns (bool)",
   "function mintWithPQProof(bytes mlDsaPubKey, bytes mlDsaSig, bytes slhDsaPubKey, bytes slhDsaSig) returns (uint256)",
   "function linkVerifiedVault(address vault)",
+  "function linkVerifiedVaultWithProof(address vault, bytes mlDsaPubKey, bytes mlDsaSig, bytes slhDsaPubKey, bytes slhDsaSig)",
   "error AlreadyMinted()",
   "error PQKeyAlreadyClaimed()",
   "error InvalidMlDsaProof()",
   "error InvalidSlhDsaProof()",
   "error VaultNotRegistered()",
   "error VaultKeyMismatch()",
+  "error VaultAlreadyLinked()",
   "error AlreadyUpgraded()",
 ];
 
@@ -140,7 +144,9 @@ export function formatOnchainError(err: any, fallback: string): string {
           InvalidSlhDsaProof: "SLH-DSA-128s proof-of-possession failed precompile verification.",
           VaultNotRegistered: "This address is not a factory-registered CaldaPQVault.",
           VaultKeyMismatch:
-            "This vault's onchain PQ keys do not match the PQ keys proven on your SBT.",
+            "This vault's onchain PQ keys do not match. Unlock the vault's matching ML-DSA-65 + SLH-DSA-128s keys in RAM to prove vault ownership and upgrade.",
+          VaultAlreadyLinked:
+            "This vault is already linked to an IMMUTABLE_VAULT_GUARDIAN SBT.",
           AlreadyUpgraded: "Your SBT is already upgraded to IMMUTABLE_VAULT_GUARDIAN.",
           InvalidInitialMlDsaCredential:
             "Initial ML-DSA-65 proof-of-possession rejected onchain.",
@@ -333,18 +339,99 @@ export async function linkVaultToSbtOnchain(params: {
   sbtAddress: `0x${string}`;
   vaultAddress: `0x${string}`;
   chainId: 196 | 1952;
+  mlCred?: GeneratedCredential | null;
+  slhCred?: GeneratedCredential | null;
 }): Promise<{ txHash: string; status: HolderSbtStatus }> {
   try {
     const { signer, address: holder } = await getReadySigner(params.chainId);
-    const sbtRead = new Contract(params.sbtAddress, SBT_ABI, readProvider(params.chainId));
-    await sbtRead.linkVerifiedVault.staticCall(params.vaultAddress, { from: holder });
-    const estGas = await sbtRead.linkVerifiedVault.estimateGas(params.vaultAddress, {
-      from: holder,
-    });
-    const gasLimit = (estGas * 125n) / 100n;
+    const rProv = readProvider(params.chainId);
+    const sbtRead = new Contract(params.sbtAddress, SBT_ABI, rProv);
+    const vaultRead = new Contract(params.vaultAddress, VAULT_ABI, rProv);
+
+    const [holderRecRes, vaultMlHash, vaultSlhKey] = await Promise.all([
+      sbtRead.getHolderRecord(holder),
+      vaultRead.mlDsaPubKeyHash(),
+      vaultRead.slhDsaPubKey(),
+    ]);
+    const rec = holderRecRes[1];
+    const keysMatchSbt =
+      String(rec.mlDsaPubKeyHash).toLowerCase() === String(vaultMlHash).toLowerCase() &&
+      String(rec.slhDsaPubKey).toLowerCase() === String(vaultSlhKey).toLowerCase();
 
     const sbt = new Contract(params.sbtAddress, SBT_ABI, signer);
-    const tx = await sbt.linkVerifiedVault(params.vaultAddress, { gasLimit });
+    let tx;
+
+    if (keysMatchSbt) {
+      // Fast 0-signature path when vault keys already match the SBT's minted keys
+      await sbtRead.linkVerifiedVault.staticCall(params.vaultAddress, { from: holder });
+      const estGas = await sbtRead.linkVerifiedVault.estimateGas(params.vaultAddress, {
+        from: holder,
+      });
+      const gasLimit = (estGas * 125n) / 100n;
+      tx = await sbt.linkVerifiedVault(params.vaultAddress, { gasLimit });
+    } else {
+      // Dual-PQ re-binding path for vaults deployed with rotated or fresh PQ keys
+      if (!params.mlCred || !params.slhCred) {
+        throw new Error(
+          "Your vault uses newer PQ keys than your SBT. Unlock your vault's ML-DSA-65 + SLH-DSA-128s keys in RAM to prove ownership and upgrade."
+        );
+      }
+      const mlHash = keccak256(params.mlCred.publicKey) as `0x${string}`;
+      const slhHash = keccak256(params.slhCred.publicKey) as `0x${string}`;
+      if (
+        mlHash.toLowerCase() !== String(vaultMlHash).toLowerCase() ||
+        params.slhCred.publicKeyHex.toLowerCase() !== String(vaultSlhKey).toLowerCase()
+      ) {
+        throw new Error(
+          "Your RAM PQ keys do not match this deployed vault's onchain keys. Unlock or restore this vault's keys first."
+        );
+      }
+
+      const challengeHex: string = await sbtRead.computeVaultLinkChallenge(
+        holder,
+        params.vaultAddress,
+        mlHash,
+        slhHash
+      );
+      const digestBytes = getBytes(challengeHex);
+      const mlSig = signDigestMlDsa65(
+        digestBytes,
+        params.mlCred.secretKey,
+        params.mlCred.publicKey
+      );
+      const slhSig = signDigestSlhDsa128s(
+        digestBytes,
+        params.slhCred.secretKey,
+        params.slhCred.publicKey
+      );
+
+      await sbtRead.linkVerifiedVaultWithProof.staticCall(
+        params.vaultAddress,
+        params.mlCred.publicKey,
+        mlSig,
+        params.slhCred.publicKey,
+        slhSig,
+        { from: holder }
+      );
+      const estGas = await sbtRead.linkVerifiedVaultWithProof.estimateGas(
+        params.vaultAddress,
+        params.mlCred.publicKey,
+        mlSig,
+        params.slhCred.publicKey,
+        slhSig,
+        { from: holder }
+      );
+      const gasLimit = (estGas * 125n) / 100n;
+      tx = await sbt.linkVerifiedVaultWithProof(
+        params.vaultAddress,
+        params.mlCred.publicKey,
+        mlSig,
+        params.slhCred.publicKey,
+        slhSig,
+        { gasLimit }
+      );
+    }
+
     const receipt = await tx.wait();
     const status = await fetchHolderSbtStatus(params.sbtAddress, holder, params.chainId);
     return {

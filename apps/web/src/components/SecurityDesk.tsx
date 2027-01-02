@@ -530,6 +530,8 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
         sbtAddress: dep.contracts.CaldaPQReadinessSBT,
         vaultAddress: liveVault.vault as `0x${string}`,
         chainId,
+        mlCred,
+        slhCred,
       });
       setSbtStatus(res.status);
       setLastOnchainTx({ label: "Upgrade SBT to Vault Guardian", hash: res.txHash });

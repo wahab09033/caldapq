@@ -10,7 +10,8 @@
     "AdapterDeployer": "0xB19cb9E97BCba3d5d378A8Ef838901a37fA734FD",
     "CaldaPQFactory": "0xccCA5b191e45F330334e9043E9a1657A23343C5A",
     "CaldaPQRegistry": "0xDA275D7817DD492021B1d285a6B666E89aad6547",
-    "CaldaPQReadinessSBT": "0x2B27db4F937A8dE3A1197Ba4F2031A033b7A92FC"
+    "CaldaPQReadinessSBT": "0xD61d6Be3916faDe0F18A3d9BD2c55F0B546a803c",
+    "CaldaPQReadinessSBT_v1": "0x2B27db4F937A8dE3A1197Ba4F2031A033b7A92FC"
   },
   "precompiles": {
     "mlDsa65": "0x786C617965720000000000000000000000000100",
@@ -21,6 +22,7 @@
     "adapter": "0x575e7cF57ae3894eFD88E5Bf6CdBc4beCf985B0f",
     "vaultId": 1,
     "sbtTokenId": 1,
+    "sbtLinkedVault": "0x7AfF03C119281dE6eCb019b1d8d7CF9688F0316F",
     "mlDsaPubKeyHash": "0xa3d1059d33e9140038cbcb7bf50e1c0aed63ab54ac248a13b2e9cc8b36b474ff",
     "slhDsaPubKey": "0x095852c150c7339115ee2dea48f737d615b62e0c985a18931b313e15a4b7d0bb",
     "registryActive": true,
@@ -28,9 +30,9 @@
     "policyVersion": 1,
     "nextOperationNonce": 3,
     "transactions": {
-      "sbtMint": "0xd8497d059830fddd71743e1dd4b0f32afbaa9629d9b9237f01cafedcc0b47245",
+      "sbtMint": "0x275e06408f4db531d4653cd724a6891254f30f3feb608ed1c83d17ed7a955c7a",
       "createVault": "0xfc22b4cc724c62e22b66b3a44fb8eb5916c5742423865fe31454d924363dfa29",
-      "sbtLinkVault": "0x0dfc6b9bf5f86f3df278270d9e883f3accafc4331cdbe7af52dd66d9cedd77a3",
+      "sbtLinkVault": "0xcd699d744f3c50895dc44397f9327157ebc9d3eb39742a125e327a0f7dc97667",
       "depositNative": "0x2f10fb6d3c8a6d621103f3ddd4e0257b31c63ca3acc9d3623b4410ecaec6d388",
       "mlDsaWithdrawNative": "0xff6b96b42d23843e8e80bc0007ef139f76b5d616a2fcf6919edf66c4bfc7b47f",
       "slhDsaEmergencyFreeze": "0x38d0ff7d66b4567b67fc271dc5269e243b9be40eb327fd1e0ac9b24a6fa5dac5",

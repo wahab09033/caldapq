@@ -20,6 +20,7 @@ interface ICaldaPQRegistryRead {
  */
 contract CaldaPQReadinessSBT {
     bytes32 public constant SBT_DOMAIN = keccak256("CALDAPQ_READINESS_SBT_V1");
+    bytes32 public constant SBT_VAULT_LINK_DOMAIN = keccak256("CALDAPQ_READINESS_SBT_LINK_V1");
     bytes4 private constant INTERFACE_ERC165 = 0x01ffc9a7;
     bytes4 private constant INTERFACE_ERC721 = 0x80ac58cd;
     bytes4 private constant INTERFACE_ERC721_METADATA = 0x5b5e139f;
@@ -54,6 +55,7 @@ contract CaldaPQReadinessSBT {
     mapping(uint256 => ReadinessRecord) private _records;
     mapping(bytes32 => bool) public mlDsaFingerprintUsed;
     mapping(bytes32 => bool) public slhDsaKeyUsed;
+    mapping(address => bool) public vaultAlreadyLinked;
 
     error ZeroAddress();
     error AlreadyMinted();
@@ -64,6 +66,7 @@ contract CaldaPQReadinessSBT {
     error SoulboundTokenNonTransferable();
     error VaultNotRegistered();
     error VaultKeyMismatch();
+    error VaultAlreadyLinked();
     error AlreadyUpgraded();
 
     event Transfer(address indexed from, address indexed to, uint256 indexed tokenId);
@@ -201,6 +204,31 @@ contract CaldaPQReadinessSBT {
     }
 
     /**
+     * @notice Compute the canonical 32-byte dual-PQ challenge for linking/upgrading an SBT
+     *         to a factory-registered CaldaPQVault whose keys differ from (e.g., rotated after)
+     *         the SBT's initial mint keys.
+     */
+    function computeVaultLinkChallenge(
+        address holder,
+        address vault,
+        bytes32 mlDsaPubKeyHash,
+        bytes32 slhDsaPubKeyHash
+    ) public view returns (bytes32) {
+        return
+            keccak256(
+                abi.encode(
+                    SBT_VAULT_LINK_DOMAIN,
+                    block.chainid,
+                    address(this),
+                    holder,
+                    vault,
+                    mlDsaPubKeyHash,
+                    slhDsaPubKeyHash
+                )
+            );
+    }
+
+    /**
      * @notice Upgrade an existing SBT to IMMUTABLE_VAULT_GUARDIAN by linking a factory-registered
      *         CaldaPQVault whose onchain ML-DSA-65 + SLH-DSA-128s keys match this SBT's verified keys.
      */
@@ -210,12 +238,74 @@ contract CaldaPQReadinessSBT {
         ReadinessRecord storage rec = _records[tokenId];
         if (rec.linkedVault != address(0)) revert AlreadyUpgraded();
         if (!registry.isRegisteredVault(vault)) revert VaultNotRegistered();
+        if (vaultAlreadyLinked[vault]) revert VaultAlreadyLinked();
 
         ICaldaPQVaultAuth v = ICaldaPQVaultAuth(vault);
         if (v.mlDsaPubKeyHash() != rec.mlDsaPubKeyHash || v.slhDsaPubKey() != rec.slhDsaPubKey) {
             revert VaultKeyMismatch();
         }
 
+        vaultAlreadyLinked[vault] = true;
+        rec.linkedVault = vault;
+        rec.upgradedAt = uint64(block.timestamp);
+        rec.tier = ReadinessTier.IMMUTABLE_VAULT_GUARDIAN;
+
+        emit PQReadinessVaultLinked(tokenId, msg.sender, vault);
+    }
+
+    /**
+     * @notice Upgrade an existing SBT to IMMUTABLE_VAULT_GUARDIAN by proving live dual-PQ
+     *         possession (ML-DSA-65 + SLH-DSA-128s) of a factory-registered CaldaPQVault's keys.
+     *         Handles rotated vault credentials or vaults deployed with fresh PQ keys after SBT mint
+     *         while enforcing strict anti-Sybil uniqueness and zero admin override.
+     */
+    function linkVerifiedVaultWithProof(
+        address vault,
+        bytes calldata mlDsaPubKey,
+        bytes calldata mlDsaSig,
+        bytes calldata slhDsaPubKey,
+        bytes calldata slhDsaSig
+    ) external {
+        uint256 tokenId = tokenOf[msg.sender];
+        if (tokenId == 0) revert TokenDoesNotExist();
+        ReadinessRecord storage rec = _records[tokenId];
+        if (rec.linkedVault != address(0)) revert AlreadyUpgraded();
+        if (!registry.isRegisteredVault(vault)) revert VaultNotRegistered();
+        if (vaultAlreadyLinked[vault]) revert VaultAlreadyLinked();
+        if (slhDsaPubKey.length != 32) revert InvalidSlhDsaProof();
+
+        bytes32 mlHash = keccak256(mlDsaPubKey);
+        bytes32 slhHash = keccak256(slhDsaPubKey);
+        bytes32 slhRaw = bytes32(slhDsaPubKey);
+
+        ICaldaPQVaultAuth v = ICaldaPQVaultAuth(vault);
+        if (v.mlDsaPubKeyHash() != mlHash || v.slhDsaPubKey() != slhRaw) {
+            revert VaultKeyMismatch();
+        }
+
+        if (mlHash != rec.mlDsaPubKeyHash && mlDsaFingerprintUsed[mlHash]) {
+            revert PQKeyAlreadyClaimed();
+        }
+        if (slhRaw != rec.slhDsaPubKey && slhDsaKeyUsed[slhRaw]) {
+            revert PQKeyAlreadyClaimed();
+        }
+
+        bytes32 challenge = computeVaultLinkChallenge(msg.sender, vault, mlHash, slhHash);
+        bytes memory msgBytes = abi.encodePacked(challenge);
+
+        if (!verifier.verifyMlDsa(mlDsaPubKey, msgBytes, mlDsaSig)) {
+            revert InvalidMlDsaProof();
+        }
+        if (!verifier.verifySlhDsa(slhDsaPubKey, msgBytes, slhDsaSig)) {
+            revert InvalidSlhDsaProof();
+        }
+
+        mlDsaFingerprintUsed[mlHash] = true;
+        slhDsaKeyUsed[slhRaw] = true;
+        vaultAlreadyLinked[vault] = true;
+
+        rec.mlDsaPubKeyHash = mlHash;
+        rec.slhDsaPubKey = slhRaw;
         rec.linkedVault = vault;
         rec.upgradedAt = uint64(block.timestamp);
         rec.tier = ReadinessTier.IMMUTABLE_VAULT_GUARDIAN;

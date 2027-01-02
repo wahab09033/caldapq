@@ -318,12 +318,13 @@ async function main() {
 
   // Vector 13: Verify Vault #1 Registry status + SBT #1 linkedVault onchain
   const isReg = await registry.isRegisteredVault(manifest.demoVault.vault);
+  const expectedSbtVault = manifest.demoVault.sbtLinkedVault || manifest.demoVault.vault;
   const [, sbtRec] = await sbtUi.getHolderRecord(holder1);
   assert(isReg === true, "Vault #1 must be registered in Mainnet Registry");
   assert(
-    sbtRec.linkedVault.toLowerCase() === manifest.demoVault.vault.toLowerCase() &&
+    sbtRec.linkedVault.toLowerCase() === expectedSbtVault.toLowerCase() &&
       Number(sbtRec.tier) === 2,
-    "SBT #1 must be upgraded to IMMUTABLE_VAULT_GUARDIAN linked to Vault #1"
+    "SBT #1 must be upgraded to IMMUTABLE_VAULT_GUARDIAN linked to verified vault"
   );
   console.log(
     `  [PASS] V13: Live Mainnet Registry & SBT #1 IMMUTABLE_VAULT_GUARDIAN state verified 100%`

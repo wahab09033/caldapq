@@ -203,5 +203,108 @@ describe("06 - CaldaPQReadinessSBT (ERC-5192 Dual-PQ Soulbound Token)", function
       sbt,
       "AlreadyUpgraded"
     );
+
+    // Attacker cannot link holder's already-linked vault even via linkVerifiedVaultWithProof
+    const stealCh = await sbt.computeVaultLinkChallenge(
+      attacker.address,
+      vaultAddr,
+      mlHash,
+      slhHash
+    );
+    const stealMl = await signMlDsaDigest(stealCh, keys.ownerMl);
+    const stealSlh = await signSlhDsaDigest(stealCh, keys.ownerSlh);
+    await expect(
+      sbt
+        .connect(attacker)
+        .linkVerifiedVaultWithProof(
+          vaultAddr,
+          keys.ownerMl.publicKey,
+          stealMl,
+          keys.ownerSlh.publicKey,
+          stealSlh
+        )
+    ).to.be.revertedWithCustomError(sbt, "VaultAlreadyLinked");
+  });
+
+  it("upgrades an SBT minted with older PQ keys to a newly deployed vault via linkVerifiedVaultWithProof", async function () {
+    const { keys, verifier, registry, vaultAddr } = await deployCoreFixture();
+    const [, user] = await ethers.getSigners();
+
+    const Sbt = await ethers.getContractFactory("CaldaPQReadinessSBT");
+    const sbt = await Sbt.deploy(
+      await verifier.getAddress(),
+      await registry.getAddress()
+    );
+    await sbt.waitForDeployment();
+
+    // User mints SBT with Keypair A (nextMl + nextSlh), while deployed vaultAddr uses Keypair B (ownerMl + ownerSlh)
+    const oldMlHash = ethers.keccak256(keys.nextMl.publicKey);
+    const oldSlhHash = ethers.keccak256(keys.nextSlh.publicKey);
+    const mintCh = await sbt.computeMintChallenge(user.address, oldMlHash, oldSlhHash);
+    const mintMlSig = await signMlDsaDigest(mintCh, keys.nextMl);
+    const mintSlhSig = await signSlhDsaDigest(mintCh, keys.nextSlh);
+    await sbt
+      .connect(user)
+      .mintWithPQProof(
+        keys.nextMl.publicKey,
+        mintMlSig,
+        keys.nextSlh.publicKey,
+        mintSlhSig
+      );
+
+    // Plain linkVerifiedVault reverts with VaultKeyMismatch because SBT has Keypair A and vault has Keypair B
+    await expect(sbt.connect(user).linkVerifiedVault(vaultAddr)).to.be.revertedWithCustomError(
+      sbt,
+      "VaultKeyMismatch"
+    );
+
+    // Compute Dual-PQ link challenge bound to (user, vaultAddr, vault's Keypair B)
+    const newMlHash = ethers.keccak256(keys.ownerMl.publicKey);
+    const newSlhHash = ethers.keccak256(keys.ownerSlh.publicKey);
+    const linkCh = await sbt.computeVaultLinkChallenge(
+      user.address,
+      vaultAddr,
+      newMlHash,
+      newSlhHash
+    );
+    const linkMlSig = await signMlDsaDigest(linkCh, keys.ownerMl);
+    const linkSlhSig = await signSlhDsaDigest(linkCh, keys.ownerSlh);
+
+    // Tampered ML sig must revert
+    const badMl = new Uint8Array(linkMlSig);
+    badMl[0] ^= 0xff;
+    await expect(
+      sbt
+        .connect(user)
+        .linkVerifiedVaultWithProof(
+          vaultAddr,
+          keys.ownerMl.publicKey,
+          badMl,
+          keys.ownerSlh.publicKey,
+          linkSlhSig
+        )
+    ).to.be.revertedWithCustomError(sbt, "InvalidMlDsaProof");
+
+    // Genuine Dual-PQ proof re-binds SBT to Keypair B and upgrades to IMMUTABLE_VAULT_GUARDIAN!
+    await expect(
+      sbt
+        .connect(user)
+        .linkVerifiedVaultWithProof(
+          vaultAddr,
+          keys.ownerMl.publicKey,
+          linkMlSig,
+          keys.ownerSlh.publicKey,
+          linkSlhSig
+        )
+    )
+      .to.emit(sbt, "PQReadinessVaultLinked")
+      .withArgs(1n, user.address, vaultAddr);
+
+    const [tid, rec] = await sbt.getHolderRecord(user.address);
+    expect(tid).to.equal(1n);
+    expect(rec.linkedVault).to.equal(vaultAddr);
+    expect(rec.mlDsaPubKeyHash).to.equal(newMlHash);
+    expect(rec.slhDsaPubKey).to.equal(keys.ownerSlh.publicKeyHex);
+    expect(rec.tier).to.equal(2n);
   });
 });

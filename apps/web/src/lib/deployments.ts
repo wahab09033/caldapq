@@ -65,7 +65,7 @@ export const CALDAPQ_DEPLOYMENTS: Record<196 | 1952, NetworkDeployment> = {
       AdapterDeployer: "0xB19cb9E97BCba3d5d378A8Ef838901a37fA734FD",
       CaldaPQFactory: "0xccCA5b191e45F330334e9043E9a1657A23343C5A",
       CaldaPQRegistry: "0xDA275D7817DD492021B1d285a6B666E89aad6547",
-      CaldaPQReadinessSBT: "0x2B27db4F937A8dE3A1197Ba4F2031A033b7A92FC",
+      CaldaPQReadinessSBT: "0xD61d6Be3916faDe0F18A3d9BD2c55F0B546a803c",
     },
     demoVault: {
       vault: "0x2A197cC82b16814642fD26899F49baC54c94B76D",
@@ -79,9 +79,9 @@ export const CALDAPQ_DEPLOYMENTS: Record<196 | 1952, NetworkDeployment> = {
       slhDsaUnfreezeTx:
         "0xcc6009dd415de25be8915076574f2df6ee4f4a57f92489d9d126bc849a890393",
       sbtMintTx:
-        "0xd8497d059830fddd71743e1dd4b0f32afbaa9629d9b9237f01cafedcc0b47245",
+        "0x275e06408f4db531d4653cd724a6891254f30f3feb608ed1c83d17ed7a955c7a",
       sbtLinkTx:
-        "0x0dfc6b9bf5f86f3df278270d9e883f3accafc4331cdbe7af52dd66d9cedd77a3",
+        "0xcd699d744f3c50895dc44397f9327157ebc9d3eb39742a125e327a0f7dc97667",
     },
   },
 };
