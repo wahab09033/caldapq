@@ -45,25 +45,24 @@ export async function connectGasPayerWallet(): Promise<ConnectedGasWallet> {
     throw new Error("Wallet connection rejected.");
   }
   const address = getAddress(accounts[0]!);
-  const chainIdHex: string = await detected.provider.request({
-    method: "eth_chainId",
-  });
-  const chainId = Number(BigInt(chainIdHex));
-  const balHex: string = await detected.provider.request({
-    method: "eth_getBalance",
-    params: [address, "latest"],
-  });
+  const chainIdHex: string = await detected.provider
+    .request({ method: "eth_chainId" })
+    .catch(() => "0xc4");
+  const chainId = Number(BigInt(chainIdHex || "0xc4"));
+  const balHex: string = await detected.provider
+    .request({ method: "eth_getBalance", params: [address, "latest"] })
+    .catch(() => "0x0");
   return {
     address,
     chainId,
-    balanceOkb: Number(formatEther(BigInt(balHex))).toFixed(4),
+    balanceOkb: Number(formatEther(BigInt(balHex || "0x0"))).toFixed(4),
     providerLabel: detected.label,
   };
 }
 
 /**
  * Non-intrusive check for an already-authorized wallet account using eth_accounts.
- * Never triggers a wallet connection popup.
+ * Never triggers a wallet connection popup. Resilient to wallet proxy eth_getBalance faults.
  */
 export async function getAlreadyConnectedWallet(): Promise<ConnectedGasWallet | null> {
   const detected = getInjectedProvider();
@@ -74,18 +73,17 @@ export async function getAlreadyConnectedWallet(): Promise<ConnectedGasWallet | 
     });
     if (!accounts || accounts.length === 0) return null;
     const address = getAddress(accounts[0]!);
-    const chainIdHex: string = await detected.provider.request({
-      method: "eth_chainId",
-    });
-    const chainId = Number(BigInt(chainIdHex));
-    const balHex: string = await detected.provider.request({
-      method: "eth_getBalance",
-      params: [address, "latest"],
-    });
+    const chainIdHex: string = await detected.provider
+      .request({ method: "eth_chainId" })
+      .catch(() => "0xc4");
+    const chainId = Number(BigInt(chainIdHex || "0xc4"));
+    const balHex: string = await detected.provider
+      .request({ method: "eth_getBalance", params: [address, "latest"] })
+      .catch(() => "0x0");
     return {
       address,
       chainId,
-      balanceOkb: Number(formatEther(BigInt(balHex))).toFixed(4),
+      balanceOkb: Number(formatEther(BigInt(balHex || "0x0"))).toFixed(4),
       providerLabel: detected.label,
     };
   } catch {

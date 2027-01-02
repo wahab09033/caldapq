@@ -387,12 +387,19 @@ export async function linkVaultToSbtOnchain(params: {
         );
       }
 
-      const challengeHex: string = await sbtRead.computeVaultLinkChallenge(
-        holder,
-        params.vaultAddress,
-        mlHash,
-        slhHash
-      );
+      let challengeHex: string;
+      try {
+        challengeHex = await sbtRead.computeVaultLinkChallenge(
+          holder,
+          params.vaultAddress,
+          mlHash,
+          slhHash
+        );
+      } catch {
+        throw new Error(
+          `This SBT deployment on Chain ${params.chainId} requires matching initial PQ keys. Switch to X Layer Mainnet (196) for Dual-PQ vault re-binding.`
+        );
+      }
       const digestBytes = getBytes(challengeHex);
       const mlSig = signDigestMlDsa65(
         digestBytes,

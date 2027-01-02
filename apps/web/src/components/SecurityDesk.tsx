@@ -3638,10 +3638,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                               onClick={() => void handleMintReadinessSbt()}
                             >
                               <ShieldCheck size={14} />
-                              {sbtBusy
-                                ? "Signing & Minting..."
-                                : sbtStatus?.tokenId
-                                  ? `SBT #${sbtStatus.tokenId} Active`
+                              {sbtStatus?.tokenId
+                                ? `SBT #${sbtStatus.tokenId} Active`
+                                : sbtBusy
+                                  ? "Signing & Minting..."
                                   : "Mint PQ Readiness SBT"}
                             </button>
                             {sbtStatus?.tokenId &&
@@ -3653,10 +3653,23 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                                   disabled={sbtBusy}
                                   onClick={() => void handleLinkVaultToSbt()}
                                 >
-                                  Upgrade SBT With Vault
+                                  {sbtBusy ? "Signing & Upgrading..." : "Upgrade SBT With Vault"}
                                 </button>
                               )}
                           </div>
+                          {sbtStatus?.tokenId &&
+                            sbtStatus.tier !== "IMMUTABLE_VAULT_GUARDIAN" &&
+                            liveVault &&
+                            (sbtStatus.mlDsaPubKeyHash.toLowerCase() !==
+                              liveVault.mlDsaPubKeyHash.toLowerCase() ||
+                              sbtStatus.slhDsaPubKey.toLowerCase() !==
+                                liveVault.slhDsaPubKey.toLowerCase()) &&
+                            (!mlCred || !slhCred) && (
+                              <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>
+                                Unlock this vault's PQ keys above to sign the Dual-PQ re-binding
+                                proof when upgrading.
+                              </div>
+                            )}
                         </div>
 
                         {/* Card B: Deploy Immutable Vault Onchain */}
