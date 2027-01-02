@@ -59,6 +59,10 @@ import {
 import { CALDAPQ_DEPLOYMENTS } from "../lib/deployments";
 import {
   deployImmutableVaultOnchain,
+  depositNativeToVaultOnchain,
+  executeEmergencyFreezeOnchain,
+  executeUnfreezeOnchain,
+  executeWithdrawalOnchain,
   fetchHolderSbtStatus,
   HolderSbtStatus,
   linkVaultToSbtOnchain,
@@ -157,6 +161,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const [sbtStatus, setSbtStatus] = useState<HolderSbtStatus | null>(null);
   const [sbtBusy, setSbtBusy] = useState(false);
   const [deployVaultBusy, setDeployVaultBusy] = useState(false);
+  const [depositAmountOkb, setDepositAmountOkb] = useState("0.001");
+  const [depositBusy, setDepositBusy] = useState(false);
+  const [withdrawBroadcastBusy, setWithdrawBroadcastBusy] = useState(false);
+  const [onchainError, setOnchainError] = useState<string | null>(null);
   const [lastOnchainTx, setLastOnchainTx] = useState<{ label: string; hash: string } | null>(null);
 
   // Registry live attestation lookup state
@@ -416,6 +424,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       pushToast("Generate both ML-DSA-65 and SLH-DSA-128s keys in RAM first.");
       return;
     }
+    setOnchainError(null);
     setSbtBusy(true);
     try {
       const res = await mintPQReadinessSbtOnchain({
@@ -434,7 +443,9 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       );
       pushToast(`Minted Quantum-Ready SBT #${res.status.tokenId} on Chain ${chainId}!`);
     } catch (err: any) {
-      pushToast(err?.shortMessage || err?.message || "SBT mint failed.");
+      const msg = err?.shortMessage || err?.message || "SBT mint failed.";
+      setOnchainError(msg);
+      pushToast(msg);
     } finally {
       setSbtBusy(false);
     }
@@ -446,6 +457,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       pushToast("Load or deploy your matching CaldaPQVault first.");
       return;
     }
+    setOnchainError(null);
     setSbtBusy(true);
     try {
       const res = await linkVaultToSbtOnchain({
@@ -463,7 +475,9 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       );
       pushToast("SBT upgraded onchain to IMMUTABLE_VAULT_GUARDIAN!");
     } catch (err: any) {
-      pushToast(err?.shortMessage || err?.message || "Vault link failed.");
+      const msg = err?.shortMessage || err?.message || "Vault link failed.";
+      setOnchainError(msg);
+      pushToast(msg);
     } finally {
       setSbtBusy(false);
     }
@@ -479,6 +493,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       pushToast("Generate both ML-DSA-65 and SLH-DSA-128s keys in RAM first.");
       return;
     }
+    setOnchainError(null);
     setDeployVaultBusy(true);
     try {
       const res = await deployImmutableVaultOnchain({
@@ -501,9 +516,88 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       pushToast(`Deployed live CaldaPQVault at ${shortHex(res.vaultAddress)}!`);
       await handleInspectLiveVault(res.vaultAddress);
     } catch (err: any) {
-      pushToast(err?.shortMessage || err?.message || "Vault deployment failed.");
+      const msg = err?.shortMessage || err?.message || "Vault deployment failed.";
+      setOnchainError(msg);
+      pushToast(msg);
     } finally {
       setDeployVaultBusy(false);
+    }
+  };
+
+  const handleDepositOkbOnchain = async () => {
+    if (!liveVault) {
+      pushToast("Deploy or load a live CaldaPQVault first.");
+      return;
+    }
+    setOnchainError(null);
+    setDepositBusy(true);
+    try {
+      const res = await depositNativeToVaultOnchain({
+        vaultAddress: liveVault.vault as `0x${string}`,
+        amountOkb: depositAmountOkb,
+        chainId,
+      });
+      setLastOnchainTx({ label: `Deposit ${depositAmountOkb} OKB`, hash: res.txHash });
+      addActivity(
+        "Deposited Native OKB Into Live Vault",
+        `${depositAmountOkb} OKB -> ${shortHex(liveVault.vault)} · tx ${shortHex(res.txHash)}`,
+        `Bal ${Number(res.newBalanceOkb).toFixed(4)} OKB`,
+        "emerald"
+      );
+      pushToast(`Deposited ${depositAmountOkb} OKB on Chain ${chainId}!`);
+      await handleInspectLiveVault(liveVault.vault);
+    } catch (err: any) {
+      const msg = err?.message || "Onchain deposit failed.";
+      setOnchainError(msg);
+      pushToast(msg);
+    } finally {
+      setDepositBusy(false);
+    }
+  };
+
+  const handleBroadcastWithdrawalOnchain = async () => {
+    if (!liveVault) {
+      pushToast("Deploy or load a live CaldaPQVault first.");
+      return;
+    }
+    if (!mlCred) {
+      pushToast("Generate or restore your vault's ML-DSA-65 key in RAM first.");
+      return;
+    }
+    const recip = withdrawRecipient.trim();
+    if (!isAddress(recip)) {
+      pushToast("Enter a valid recipient EVM address.");
+      return;
+    }
+    setOnchainError(null);
+    setWithdrawBroadcastBusy(true);
+    try {
+      const res = await executeWithdrawalOnchain({
+        vaultAddress: liveVault.vault as `0x${string}`,
+        recipient: recip as `0x${string}`,
+        amountOkb: withdrawAmountOkb,
+        chainId,
+        mlCred,
+        slhCred,
+      });
+      setLastOnchainTx({
+        label: `PQ Withdraw ${withdrawAmountOkb} OKB`,
+        hash: res.txHash,
+      });
+      addActivity(
+        "Broadcasted Live PQ Withdrawal Onchain",
+        `${withdrawAmountOkb} OKB -> ${shortHex(recip)} (${res.requiresDual ? "ML+SLH" : "ML-DSA-65"}) · tx ${shortHex(res.txHash)}`,
+        "Settled",
+        "emerald"
+      );
+      pushToast(`PQ withdrawal settled on Chain ${chainId}!`);
+      await handleInspectLiveVault(liveVault.vault);
+    } catch (err: any) {
+      const msg = err?.message || "Onchain withdrawal failed.";
+      setOnchainError(msg);
+      pushToast(msg);
+    } finally {
+      setWithdrawBroadcastBusy(false);
     }
   };
 
@@ -1016,7 +1110,31 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       return;
     }
     setFreezeBusy(true);
+    setOnchainError(null);
     try {
+      // If a real live vault is loaded and matches our RAM SLH-DSA key, broadcast live onchain!
+      if (
+        liveVault &&
+        liveVault.slhDsaPubKey.toLowerCase() === slhCred.publicKeyHex.toLowerCase()
+      ) {
+        const res = await executeEmergencyFreezeOnchain({
+          vaultAddress: liveVault.vault as `0x${string}`,
+          reason: "caldapq-ui-emergency-freeze",
+          chainId,
+          slhCred,
+        });
+        setLastOnchainTx({ label: "SLH-DSA Emergency Cold Freeze", hash: res.txHash });
+        addActivity(
+          "Live Onchain Emergency Cold Freeze Confirmed",
+          `Vault ${shortHex(liveVault.vault)} frozen via SLH-DSA-128s · tx ${shortHex(res.txHash)}`,
+          "FROZEN",
+          "critical"
+        );
+        pushToast(`Live Cold Freeze confirmed on Chain ${chainId}!`);
+        await handleInspectLiveVault(liveVault.vault);
+        return;
+      }
+
       const nowSec = BigInt(Math.floor(Date.now() / 1000));
       const req: AuthorizationRequest = {
         chainId: BigInt(chainId),
@@ -1038,14 +1156,16 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       setVaultState("FROZEN");
       setNextNonce((n) => n + 1n);
       addActivity(
-        "Emergency Cold Freeze Activated",
-        `Signed with SLH-DSA-128s (${sig.length}B). Outgoing transfers & policy updates blocked.`,
+        "Emergency Cold Freeze Activated (Local Sandbox)",
+        `Signed with SLH-DSA-128s (${sig.length}B). Attach your own deployed vault to broadcast onchain.`,
         "FROZEN",
         "critical"
       );
       pushToast("Vault state transitioned to FROZEN via SLH-DSA-128s signature.");
     } catch (err: any) {
-      pushToast(err?.message || "Emergency freeze signing failed.");
+      const msg = err?.message || "Emergency freeze signing failed.";
+      setOnchainError(msg);
+      pushToast(msg);
     } finally {
       setFreezeBusy(false);
     }
@@ -1057,7 +1177,29 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       return;
     }
     setFreezeBusy(true);
+    setOnchainError(null);
     try {
+      if (
+        liveVault &&
+        liveVault.slhDsaPubKey.toLowerCase() === slhCred.publicKeyHex.toLowerCase()
+      ) {
+        const res = await executeUnfreezeOnchain({
+          vaultAddress: liveVault.vault as `0x${string}`,
+          chainId,
+          slhCred,
+        });
+        setLastOnchainTx({ label: "SLH-DSA Explicit Unfreeze", hash: res.txHash });
+        addActivity(
+          "Live Onchain Unfreeze Confirmed",
+          `Vault ${shortHex(liveVault.vault)} unfrozen via SLH-DSA-128s · tx ${shortHex(res.txHash)}`,
+          "ACTIVE",
+          "emerald"
+        );
+        pushToast(`Live Unfreeze confirmed on Chain ${chainId}!`);
+        await handleInspectLiveVault(liveVault.vault);
+        return;
+      }
+
       const nowSec = BigInt(Math.floor(Date.now() / 1000));
       const req: AuthorizationRequest = {
         chainId: BigInt(chainId),
@@ -1079,14 +1221,16 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       setNextNonce((n) => n + 1n);
       setPolicyVersion((v) => v + 1n);
       addActivity(
-        "Emergency Freeze Cleared (Unfreeze)",
+        "Emergency Freeze Cleared (Local Sandbox)",
         `Explicit SLH-DSA-128s unfreeze signed. Policy incremented to v${(policyVersion + 1n).toString()}.`,
         "ACTIVE",
         "emerald"
       );
       pushToast("Vault unfrozen explicitly and policyVersion incremented.");
     } catch (err: any) {
-      pushToast(err?.message || "Unfreeze failed.");
+      const msg = err?.message || "Unfreeze failed.";
+      setOnchainError(msg);
+      pushToast(msg);
     } finally {
       setFreezeBusy(false);
     }
@@ -2581,6 +2725,42 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                         </span>
                       </div>
 
+                      {(!mlCred || !slhCred) && (
+                        <div
+                          style={{
+                            padding: "10px 14px",
+                            borderRadius: 12,
+                            background: "rgba(184, 93, 50, 0.08)",
+                            border: "1px solid rgba(184, 93, 50, 0.28)",
+                            fontSize: 12.5,
+                            color: "var(--ink)",
+                            marginBottom: 14,
+                          }}
+                        >
+                          <strong>Step 1 Required:</strong> Click{" "}
+                          <strong>Generate Independent PQ Keys</strong> above (or restore a backup
+                          JSON) to unlock onchain SBT minting and vault deployment.
+                        </div>
+                      )}
+
+                      {onchainError && (
+                        <div
+                          role="alert"
+                          style={{
+                            padding: "11px 14px",
+                            borderRadius: 12,
+                            background: "rgba(185, 28, 28, 0.09)",
+                            border: "1px solid rgba(185, 28, 28, 0.34)",
+                            fontSize: 12.5,
+                            color: "#991b1b",
+                            fontWeight: 600,
+                            marginBottom: 14,
+                          }}
+                        >
+                          {onchainError}
+                        </div>
+                      )}
+
                       <div className="desk-grid-2">
                         {/* Card A: ERC-5192 Quantum-Ready SBT */}
                         <div
@@ -2814,7 +2994,38 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                             : `Verify Live on X Layer (${chainId})`}
                         </button>
                       )}
+
+                      {liveVault && (
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          disabled={withdrawBroadcastBusy || !mlCred}
+                          onClick={() => void handleBroadcastWithdrawalOnchain()}
+                        >
+                          <Wallet size={14} />
+                          {withdrawBroadcastBusy
+                            ? "Broadcasting Onchain..."
+                            : `Broadcast Withdrawal (Chain ${chainId})`}
+                        </button>
+                      )}
                     </div>
+                    {onchainError && (
+                      <div
+                        role="alert"
+                        style={{
+                          marginTop: 10,
+                          padding: "10px 12px",
+                          borderRadius: 10,
+                          background: "rgba(185,28,28,0.09)",
+                          border: "1px solid rgba(185,28,28,0.32)",
+                          color: "#991b1b",
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {onchainError}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -2916,41 +3127,73 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                   pre/post balance-delta checks.
                 </p>
                 {liveVault ? (
-                  <div
-                    style={{
-                      padding: 14,
-                      borderRadius: 14,
-                      background: "rgba(255,255,255,0.78)",
-                      border: "1px solid var(--border)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                    }}
-                  >
-                    <div>
-                      <div className="mono" style={{ fontSize: 13, wordBreak: "break-all", fontWeight: 600 }}>
-                        {liveVault.vault}
-                      </div>
-                      <div className="field-desc" style={{ marginTop: 2 }}>
-                        Verified onchain CaldaPQVault · Chain {liveVault.chainId} · Block #
-                        {liveVault.observedAtBlock.toLocaleString()}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-outline btn-sm"
-                      disabled={
-                        vaultState === "RECOVERY_PENDING" ||
-                        vaultState === "RECOVERY_EXECUTABLE"
-                      }
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(liveVault.vault);
-                        pushToast("Copied verified onchain vault address to clipboard.");
+                  <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    <div
+                      style={{
+                        padding: 14,
+                        borderRadius: 14,
+                        background: "rgba(255,255,255,0.78)",
+                        border: "1px solid var(--border)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
                       }}
                     >
-                      <Copy size={13} /> Copy
-                    </button>
+                      <div>
+                        <div className="mono" style={{ fontSize: 13, wordBreak: "break-all", fontWeight: 600 }}>
+                          {liveVault.vault}
+                        </div>
+                        <div className="field-desc" style={{ marginTop: 2 }}>
+                          Verified onchain CaldaPQVault · Chain {liveVault.chainId} · Block #
+                          {liveVault.observedAtBlock.toLocaleString()}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(liveVault.vault);
+                          pushToast("Copied verified onchain vault address to clipboard.");
+                        }}
+                      >
+                        <Copy size={13} /> Copy
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: 14,
+                        borderRadius: 14,
+                        background: "rgba(255,255,255,0.72)",
+                        border: "1px solid var(--border)",
+                        display: "flex",
+                        gap: 10,
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="field-input mono"
+                        style={{ flex: 1, minWidth: 160 }}
+                        value={depositAmountOkb}
+                        onChange={(e) => setDepositAmountOkb(e.target.value)}
+                        placeholder="0.001"
+                        aria-label="Deposit OKB amount"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={depositBusy}
+                        onClick={() => void handleDepositOkbOnchain()}
+                      >
+                        <Wallet size={14} />
+                        {depositBusy
+                          ? "Depositing..."
+                          : `Deposit ${depositAmountOkb || "0"} OKB Onchain`}
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div

@@ -20,6 +20,12 @@ export function getInjectedProvider(): { provider: any; label: string } | null {
     return { provider: window.okxwallet, label: "OKX Wallet" };
   }
   if (window.ethereum) {
+    if (window.ethereum.isOkxWallet) {
+      return { provider: window.ethereum, label: "OKX Wallet" };
+    }
+    if (window.ethereum.isMetaMask) {
+      return { provider: window.ethereum, label: "MetaMask" };
+    }
     return { provider: window.ethereum, label: "EVM Wallet" };
   }
   return null;
@@ -29,7 +35,7 @@ export async function connectGasPayerWallet(): Promise<ConnectedGasWallet> {
   const detected = getInjectedProvider();
   if (!detected) {
     throw new Error(
-      "No EVM wallet detected. Install OKX Wallet to pay X Layer gas fees (PQ signing still works offline in-browser)."
+      "No EVM wallet detected. Install OKX Wallet to pay X Layer gas fees (PQ signing and 4D scanning still work offline in-browser)."
     );
   }
   const accounts: string[] = await detected.provider.request({
@@ -55,19 +61,42 @@ export async function connectGasPayerWallet(): Promise<ConnectedGasWallet> {
   };
 }
 
+function isUnrecognizedChainError(err: any): boolean {
+  const code =
+    err?.code ??
+    err?.data?.originalError?.code ??
+    err?.info?.error?.code ??
+    err?.error?.code;
+  if (code === 4902 || code === -32603) return true;
+  const msg = String(err?.message || err?.shortMessage || "").toLowerCase();
+  return (
+    msg.includes("unrecognized chain") ||
+    msg.includes("unknown chain") ||
+    msg.includes("not been added") ||
+    msg.includes("4902")
+  );
+}
+
 export async function switchToXLayerNetwork(targetChainId: 196 | 1952): Promise<void> {
   const detected = getInjectedProvider();
   if (!detected) {
-    throw new Error("Connect OKX Wallet first to switch X Layer networks.");
+    throw new Error("Connect OKX Wallet (or an EVM wallet) first to switch X Layer networks.");
   }
   const hexChainId = targetChainId === 196 ? "0xc4" : "0x7a0";
+  const currentHex: string = await detected.provider
+    .request({ method: "eth_chainId" })
+    .catch(() => "");
+  if (currentHex && Number(BigInt(currentHex)) === targetChainId) {
+    return;
+  }
+
   try {
     await detected.provider.request({
       method: "wallet_switchEthereumChain",
       params: [{ chainId: hexChainId }],
     });
   } catch (err: any) {
-    if (err?.code === 4902) {
+    if (isUnrecognizedChainError(err)) {
       await detected.provider.request({
         method: "wallet_addEthereumChain",
         params: [
@@ -77,14 +106,14 @@ export async function switchToXLayerNetwork(targetChainId: 196 | 1952): Promise<
                 chainName: "X Layer Mainnet",
                 nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 },
                 rpcUrls: ["https://rpc.xlayer.tech"],
-                blockExplorerUrls: ["https://www.oklink.com/xlayer"],
+                blockExplorerUrls: ["https://www.oklink.com/x-layer"],
               }
             : {
                 chainId: "0x7a0",
                 chainName: "X Layer Testnet",
                 nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 },
                 rpcUrls: ["https://testrpc.xlayer.tech"],
-                blockExplorerUrls: ["https://www.oklink.com/xlayer-test"],
+                blockExplorerUrls: ["https://www.oklink.com/x-layer-testnet"],
               },
         ],
       });

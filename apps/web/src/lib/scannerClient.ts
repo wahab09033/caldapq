@@ -129,7 +129,7 @@ const VAULT_PROBE_IFACE = new Interface([
   "function mlDsaPubKeyHash() view returns (bytes32)",
   "function slhDsaPubKey() view returns (bytes32)",
   "function policyVersion() view returns (uint64)",
-  "function nextOperationNonce() view returns (uint64)",
+  "function nextOperationNonce() view returns (uint256)",
   "function frozen() view returns (bool)",
   "function vaultState() view returns (uint8)",
   "function guardiansEnabled() view returns (bool)",
