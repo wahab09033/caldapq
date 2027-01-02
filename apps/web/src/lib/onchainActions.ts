@@ -720,6 +720,180 @@ export async function executeUnfreezeOnchain(params: {
   }
 }
 
+export interface LiveNativePolicy {
+  enabled: boolean;
+  dualApprovalThresholdOkb: string;
+  perTxLimitOkb: string;
+  periodLimitOkb: string;
+  periodDurationSec: number;
+  requireDualApprovalAboveThreshold: boolean;
+}
+
+export async function fetchVaultNativePolicy(
+  vaultAddress: `0x${string}`,
+  chainId: 196 | 1952
+): Promise<LiveNativePolicy> {
+  const rProv = readProvider(chainId);
+  const vaultRead = new Contract(vaultAddress, VAULT_ABI, rProv);
+  const p = await vaultRead.assetPolicies(NATIVE_OKB_SENTINEL);
+  return {
+    enabled: Boolean(p.enabled),
+    dualApprovalThresholdOkb: formatEther(p.dualApprovalThreshold),
+    perTxLimitOkb: formatEther(p.perTxLimit),
+    periodLimitOkb: formatEther(p.periodLimit),
+    periodDurationSec: Number(p.periodDuration),
+    requireDualApprovalAboveThreshold: Boolean(p.requireDualApprovalAboveThreshold),
+  };
+}
+
+export async function updateNativePolicyOnchain(params: {
+  vaultAddress: `0x${string}`;
+  chainId: 196 | 1952;
+  mlCred: GeneratedCredential;
+  slhCred: GeneratedCredential;
+  dualThresholdOkb: string;
+  perTxLimitOkb: string;
+  periodLimitOkb: string;
+}): Promise<{ txHash: string; newPolicyVersion: bigint; policy: LiveNativePolicy }> {
+  try {
+    const dualWei = parseEther(params.dualThresholdOkb || "0");
+    const perTxWei = parseEther(params.perTxLimitOkb || "0");
+    const periodWei = parseEther(params.periodLimitOkb || "0");
+    if (dualWei <= 0n || perTxWei <= 0n || periodWei <= 0n) {
+      throw new Error("All spending limits must be positive OKB amounts.");
+    }
+    if (dualWei > perTxWei || perTxWei > periodWei) {
+      throw new Error(
+        "Policy invariant violated: require Dual-Approval <= Per-Tx Cap <= 24h Bucket Cap."
+      );
+    }
+
+    const { signer, address: relayer } = await getReadySigner(params.chainId);
+    const rProv = readProvider(params.chainId);
+    const vaultRead = new Contract(params.vaultAddress, VAULT_ABI, rProv);
+
+    const [onchainMlHash, onchainSlhKey, nonce, policyVer, isFrozen, block] = await Promise.all([
+      vaultRead.mlDsaPubKeyHash(),
+      vaultRead.slhDsaPubKey(),
+      vaultRead.nextOperationNonce(),
+      vaultRead.policyVersion(),
+      vaultRead.frozen(),
+      rProv.getBlock("latest"),
+    ]);
+
+    if (isFrozen) {
+      throw new Error("Vault is FROZEN onchain. Sign SLH-DSA Unfreeze before updating policy.");
+    }
+    if (String(onchainMlHash).toLowerCase() !== params.mlCred.fingerprint.toLowerCase()) {
+      throw new Error(
+        "Your RAM ML-DSA-65 key does not match this deployed vault's onchain mlDsaPubKeyHash."
+      );
+    }
+    if (String(onchainSlhKey).toLowerCase() !== params.slhCred.publicKeyHex.toLowerCase()) {
+      throw new Error(
+        "Your RAM SLH-DSA-128s cold key does not match this deployed vault's onchain slhDsaPubKey."
+      );
+    }
+
+    const newPolicy = {
+      enabled: true,
+      dualApprovalThreshold: dualWei,
+      perTxLimit: perTxWei,
+      periodLimit: periodWei,
+      periodDuration: 86400n,
+      requireDualApprovalAboveThreshold: true,
+    };
+
+    const coder = AbiCoder.defaultAbiCoder();
+    const opHash = keccak256(
+      coder.encode(
+        [
+          "tuple(bool enabled, uint256 dualApprovalThreshold, uint256 perTxLimit, uint256 periodLimit, uint64 periodDuration, bool requireDualApprovalAboveThreshold)",
+        ],
+        [
+          [
+            newPolicy.enabled,
+            newPolicy.dualApprovalThreshold,
+            newPolicy.perTxLimit,
+            newPolicy.periodLimit,
+            newPolicy.periodDuration,
+            newPolicy.requireDualApprovalAboveThreshold,
+          ],
+        ]
+      )
+    );
+
+    const now = BigInt(block?.timestamp ?? Math.floor(Date.now() / 1000));
+    const validAfter = now - 60n;
+    const deadline = now + 3600n;
+
+    const digestHex: string = await vaultRead.computeAuthorizationDigest(
+      OperationType.ChangeAssetPolicy,
+      NATIVE_OKB_SENTINEL,
+      ZERO_ADDRESS,
+      0n,
+      opHash,
+      nonce,
+      policyVer,
+      validAfter,
+      deadline
+    );
+    const digestBytes = getBytes(digestHex);
+    const mlSig = signDigestMlDsa65(digestBytes, params.mlCred.secretKey, params.mlCred.publicKey);
+    const slhSig = signDigestSlhDsa128s(
+      digestBytes,
+      params.slhCred.secretKey,
+      params.slhCred.publicKey
+    );
+
+    await vaultRead.changeAssetPolicy.staticCall(
+      NATIVE_OKB_SENTINEL,
+      newPolicy,
+      validAfter,
+      deadline,
+      params.mlCred.publicKey,
+      mlSig,
+      slhSig,
+      { from: relayer }
+    );
+    const estGas = await vaultRead.changeAssetPolicy.estimateGas(
+      NATIVE_OKB_SENTINEL,
+      newPolicy,
+      validAfter,
+      deadline,
+      params.mlCred.publicKey,
+      mlSig,
+      slhSig,
+      { from: relayer }
+    );
+    const gasLimit = (estGas * 125n) / 100n;
+
+    const vaultWrite = new Contract(params.vaultAddress, VAULT_ABI, signer);
+    const tx = await vaultWrite.changeAssetPolicy(
+      NATIVE_OKB_SENTINEL,
+      newPolicy,
+      validAfter,
+      deadline,
+      params.mlCred.publicKey,
+      mlSig,
+      slhSig,
+      { gasLimit }
+    );
+    const receipt = await tx.wait();
+    const [updatedVer, livePol] = await Promise.all([
+      vaultRead.policyVersion(),
+      fetchVaultNativePolicy(params.vaultAddress, params.chainId),
+    ]);
+    return {
+      txHash: receipt?.hash || tx.hash,
+      newPolicyVersion: BigInt(updatedVer),
+      policy: livePol,
+    };
+  } catch (err) {
+    throw new Error(formatOnchainError(err, "Onchain spending policy update failed."));
+  }
+}
+
 export interface GuardianEntry {
   guardian: `0x${string}`;
   slhDsaPubKey: `0x${string}`;

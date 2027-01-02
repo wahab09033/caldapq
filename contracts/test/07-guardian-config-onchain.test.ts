@@ -146,4 +146,75 @@ describe("07 · Onchain changeGuardianConfig (Dual-PQ Verified)", function () {
     expect(await vault.getGuardians()).to.deep.equal([]);
     expect(await vault.policyVersion()).to.equal(polVer2 + 1n);
   });
+
+  it("updates native OKB spending policy via changeAssetPolicy with exact frontend AbiCoder opHash", async function () {
+    const { keys, vault } = await deployCoreFixture({ enableGuardians: false });
+    const NATIVE_OKB = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+    const newPolicy = {
+      enabled: true,
+      dualApprovalThreshold: ethers.parseEther("0.5"),
+      perTxLimit: ethers.parseEther("3.0"),
+      periodLimit: ethers.parseEther("8.0"),
+      periodDuration: 86400n,
+      requireDualApprovalAboveThreshold: true,
+    };
+
+    const coder = ethers.AbiCoder.defaultAbiCoder();
+    const opHash = ethers.keccak256(
+      coder.encode(
+        [
+          "tuple(bool enabled, uint256 dualApprovalThreshold, uint256 perTxLimit, uint256 periodLimit, uint64 periodDuration, bool requireDualApprovalAboveThreshold)",
+        ],
+        [
+          [
+            newPolicy.enabled,
+            newPolicy.dualApprovalThreshold,
+            newPolicy.perTxLimit,
+            newPolicy.periodLimit,
+            newPolicy.periodDuration,
+            newPolicy.requireDualApprovalAboveThreshold,
+          ],
+        ]
+      )
+    );
+
+    const now = await getChainNow();
+    const validAfter = now - 60n;
+    const deadline = now + 3600n;
+    const nonce = await vault.nextOperationNonce();
+    const polVer = await vault.policyVersion();
+
+    const digest = await vault.computeAuthorizationDigest(
+      OperationType.ChangeAssetPolicy,
+      NATIVE_OKB,
+      ZERO_ADDRESS,
+      0n,
+      opHash,
+      nonce,
+      polVer,
+      validAfter,
+      deadline
+    );
+
+    const mlSig = await signMlDsaDigest(digest, keys.ownerMl);
+    const slhSig = await signSlhDsaDigest(digest, keys.ownerSlh);
+
+    await expect(
+      vault.changeAssetPolicy(
+        NATIVE_OKB,
+        newPolicy,
+        validAfter,
+        deadline,
+        keys.ownerMl.publicKey,
+        mlSig,
+        slhSig
+      )
+    ).to.emit(vault, "AssetPolicyUpdated");
+
+    const stored = await vault.assetPolicies(NATIVE_OKB);
+    expect(stored.dualApprovalThreshold).to.equal(ethers.parseEther("0.5"));
+    expect(stored.perTxLimit).to.equal(ethers.parseEther("3.0"));
+    expect(stored.periodLimit).to.equal(ethers.parseEther("8.0"));
+    expect(await vault.policyVersion()).to.equal(polVer + 1n);
+  });
 });

@@ -654,7 +654,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         <div className="pipe-step pipe-step--emerald" style={{ ["--d" as any]: "80ms" }}>
                           <div>
                             <strong style={{ display: "block", fontSize: 12.5 }}>1. Local Client Signing</strong>
-                            <span className="mono" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>@noble/post-quantum RAM</span>
+                            <span className="mono" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>X Layer xlayer-pqc RAM</span>
                           </div>
                           <span className="mono" style={{ color: "var(--emerald)", fontWeight: 700 }}>3,309B</span>
                         </div>

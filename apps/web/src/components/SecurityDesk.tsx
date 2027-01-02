@@ -68,10 +68,12 @@ import {
   executeWithdrawalOnchain,
   fetchHolderSbtStatus,
   fetchVaultGuardianConfig,
+  fetchVaultNativePolicy,
   HolderSbtStatus,
   linkVaultToSbtOnchain,
   LiveGuardianConfig,
   mintPQReadinessSbtOnchain,
+  updateNativePolicyOnchain,
 } from "../lib/onchainActions";
 import {
   clearLocalKeystore,
@@ -229,6 +231,8 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const [dualThresholdOkb, setDualThresholdOkb] = useState("2.0");
   const [perTxLimitOkb, setPerTxLimitOkb] = useState("10.0");
   const [periodLimitOkb, setPeriodLimitOkb] = useState("20.0");
+  const [policyUpdateBusy, setPolicyUpdateBusy] = useState(false);
+  const [policyError, setPolicyError] = useState<string | null>(null);
 
   // Withdrawal & signing form
   const [withdrawRecipient, setWithdrawRecipient] = useState("");
@@ -262,11 +266,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       guardian: string;
       slhDsaPubKey: string;
       generatedCred?: GeneratedCredential | null;
+      backedUp?: boolean;
     }>
   >([
-    { id: "g-1", guardian: "", slhDsaPubKey: "", generatedCred: null },
-    { id: "g-2", guardian: "", slhDsaPubKey: "", generatedCred: null },
-    { id: "g-3", guardian: "", slhDsaPubKey: "", generatedCred: null },
+    { id: "g-1", guardian: "", slhDsaPubKey: "", generatedCred: null, backedUp: false },
+    { id: "g-2", guardian: "", slhDsaPubKey: "", generatedCred: null, backedUp: false },
+    { id: "g-3", guardian: "", slhDsaPubKey: "", generatedCred: null, backedUp: false },
   ]);
   const [guardianPassphrase, setGuardianPassphrase] = useState("");
   const [guardianError, setGuardianError] = useState<string | null>(null);
@@ -724,16 +729,20 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     }
   }, [chainId]);
 
-  // Read live onchain guardian configuration whenever an active vault is attached
+  // Read live onchain guardian configuration & native spending policy whenever an active vault is attached
   useEffect(() => {
     if (!liveVault?.vault) {
       setLiveGuardianConfig(null);
+      setPolicyError(null);
       return;
     }
     let cancelled = false;
     setGuardianConfigLoading(true);
-    void fetchVaultGuardianConfig(liveVault.vault as `0x${string}`, chainId)
-      .then((cfg) => {
+    void Promise.all([
+      fetchVaultGuardianConfig(liveVault.vault as `0x${string}`, chainId),
+      fetchVaultNativePolicy(liveVault.vault as `0x${string}`, chainId).catch(() => null),
+    ])
+      .then(([cfg, nativePol]) => {
         if (cancelled) return;
         setLiveGuardianConfig(cfg);
         setRecoveryDelayHoursInput(String(Math.max(1, Math.round(cfg.recoveryDelaySec / 3600))));
@@ -752,8 +761,23 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
               guardian: g.guardian,
               slhDsaPubKey: g.slhDsaPubKey,
               generatedCred: null,
+              backedUp: true,
             }))
           );
+        } else {
+          // Reset stale guardian rows when switching from a guarded vault to an unguarded vault
+          setGuardianEnableToggle(true);
+          setGuardianThresholdInput("2");
+          setGuardianRows([
+            { id: "g-1", guardian: "", slhDsaPubKey: "", generatedCred: null, backedUp: false },
+            { id: "g-2", guardian: "", slhDsaPubKey: "", generatedCred: null, backedUp: false },
+            { id: "g-3", guardian: "", slhDsaPubKey: "", generatedCred: null, backedUp: false },
+          ]);
+        }
+        if (nativePol && nativePol.enabled) {
+          setDualThresholdOkb(nativePol.dualApprovalThresholdOkb);
+          setPerTxLimitOkb(nativePol.perTxLimitOkb);
+          setPeriodLimitOkb(nativePol.periodLimitOkb);
         }
       })
       .catch(() => {
@@ -767,6 +791,90 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     };
   }, [liveVault?.vault, chainId]);
 
+  const handleApplyNativePolicy = async () => {
+    setPolicyError(null);
+    const dual = Number(dualThresholdOkb);
+    const perTx = Number(perTxLimitOkb);
+    const period = Number(periodLimitOkb);
+    if (
+      !Number.isFinite(dual) ||
+      !Number.isFinite(perTx) ||
+      !Number.isFinite(period) ||
+      dual <= 0 ||
+      perTx <= 0 ||
+      period <= 0
+    ) {
+      const msg = "All spending limits must be positive numbers.";
+      setPolicyError(msg);
+      pushToast(msg);
+      return;
+    }
+    if (dual > perTx || perTx > period) {
+      const msg =
+        "Policy invariant violated: require Dual-Approval <= Per-Tx Cap <= 24h Bucket Cap.";
+      setPolicyError(msg);
+      pushToast(msg);
+      return;
+    }
+
+    // If a real live vault is attached, ALWAYS broadcast Dual-PQ changeAssetPolicy() onchain (never fake a local bump!)
+    if (liveVault) {
+      if (!mlCred || !slhCred) {
+        const msg =
+          "Unlock or restore both your vault's ML-DSA-65 and SLH-DSA-128s keys in Vault Management > Key Lifecycle first.";
+        setPolicyError(msg);
+        pushToast(msg);
+        return;
+      }
+      setPolicyUpdateBusy(true);
+      try {
+        const res = await updateNativePolicyOnchain({
+          vaultAddress: liveVault.vault as `0x${string}`,
+          chainId,
+          mlCred,
+          slhCred,
+          dualThresholdOkb,
+          perTxLimitOkb,
+          periodLimitOkb,
+        });
+        setPolicyVersion(res.newPolicyVersion);
+        setDualThresholdOkb(res.policy.dualApprovalThresholdOkb);
+        setPerTxLimitOkb(res.policy.perTxLimitOkb);
+        setPeriodLimitOkb(res.policy.periodLimitOkb);
+        setLastOnchainTx({
+          label: `Update OKB Policy (v${res.newPolicyVersion.toString()})`,
+          hash: res.txHash,
+        });
+        addActivity(
+          "Updated Native OKB Policy Onchain",
+          `Dual>${res.policy.dualApprovalThresholdOkb} OKB · PerTx=${res.policy.perTxLimitOkb} · 24h=${res.policy.periodLimitOkb} · Policy v${res.newPolicyVersion.toString()} · tx ${shortHex(res.txHash)}`,
+          `v${res.newPolicyVersion.toString()}`,
+          "copper"
+        );
+        pushToast(
+          `Onchain policy updated to v${res.newPolicyVersion.toString()} on Chain ${chainId}! Stale signatures invalidated.`
+        );
+        await handleInspectLiveVault(liveVault.vault);
+      } catch (err: any) {
+        const msg = err?.message || "Onchain spending policy update failed.";
+        setPolicyError(msg);
+        pushToast(msg);
+      } finally {
+        setPolicyUpdateBusy(false);
+      }
+      return;
+    }
+
+    // No live vault attached yet: save pre-deploy initial limits cleanly without faking an onchain policyVersion bump
+    addActivity(
+      "Saved Pre-Deploy Initial OKB Limits",
+      `Dual>${dualThresholdOkb} OKB · PerTx=${perTxLimitOkb} · 24h=${periodLimitOkb} (used when deploying your vault)`,
+      "Pre-Deploy",
+      "copper"
+    );
+    pushToast("Saved initial spending limits for your next vault deployment.");
+  };
+
   const handleGenerateGuardianSlhKey = async (rowId: string) => {
     try {
       const cred = await keyManagerRef.current.generateSlhDsaCredential();
@@ -779,6 +887,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                 guardian: row.guardian.trim() ? row.guardian : derivedAddr,
                 slhDsaPubKey: cred.publicKeyHex,
                 generatedCred: cred,
+                backedUp: false,
               }
             : row
         )
@@ -793,7 +902,13 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   };
 
   const handleDownloadGuardianBackup = async (
-    row: { id: string; guardian: string; slhDsaPubKey: string; generatedCred?: GeneratedCredential | null },
+    row: {
+      id: string;
+      guardian: string;
+      slhDsaPubKey: string;
+      generatedCred?: GeneratedCredential | null;
+      backedUp?: boolean;
+    },
     idx: number
   ) => {
     if (!row.generatedCred) {
@@ -816,6 +931,9 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       });
       const fname = `caldapq-guardian-${idx + 1}-slhdsa128s-${backup.fingerprint.slice(2, 10)}.json`;
       downloadTextFile(fname, JSON.stringify(backup, null, 2), "application/json;charset=utf-8");
+      setGuardianRows((prev) =>
+        prev.map((item) => (item.id === row.id ? { ...item, backedUp: true } : item))
+      );
       setGuardianError(null);
       pushToast(`Downloaded encrypted backup ${fname} for Guardian #${idx + 1}.`);
     } catch (err: any) {
@@ -834,6 +952,17 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       setGuardianError(msg);
       pushToast(msg);
       return;
+    }
+    if (guardianEnableToggle) {
+      const unbackedIndices = guardianRows
+        .map((r, i) => (r.generatedCred && !r.backedUp ? i + 1 : null))
+        .filter((x): x is number => x !== null);
+      if (unbackedIndices.length > 0) {
+        const msg = `Download the encrypted .json backup for generated Guardian #${unbackedIndices.join(", #")} first so the guardian secret key is never lost on refresh.`;
+        setGuardianError(msg);
+        pushToast(msg);
+        return;
+      }
     }
     const delayHrs = Number(recoveryDelayHoursInput);
     const challengeHrs = Number(challengePeriodHoursInput);
@@ -1364,7 +1493,9 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
         mlSigRaw: mlSig,
         slhSigRaw: slhSig,
       });
-      setNextNonce((n) => n + 1n);
+      if (!liveVault) {
+        setNextNonce((n) => n + 1n);
+      }
       addActivity(
         withdrawalRequiresDual
           ? "Signed Dual-PQ Withdrawal Envelope"
@@ -1373,7 +1504,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
         withdrawalRequiresDual ? "ML + SLH" : "ML-DSA-65",
         "emerald"
       );
-      pushToast("Signed 13-field canonical envelope locally using @noble/post-quantum.");
+      pushToast("Signed 13-field canonical envelope locally using X Layer xlayer-pqc SDK.");
     } catch (err: any) {
       pushToast(err?.message || "Signing failed.");
     } finally {
@@ -1485,11 +1616,13 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     setFreezeBusy(true);
     setOnchainError(null);
     try {
-      // If a real live vault is loaded and matches our RAM SLH-DSA key, broadcast live onchain!
-      if (
-        liveVault &&
-        liveVault.slhDsaPubKey.toLowerCase() === slhCred.publicKeyHex.toLowerCase()
-      ) {
+      // If a real live vault is attached, NEVER silently spoof local freeze state on key mismatch!
+      if (liveVault) {
+        if (liveVault.slhDsaPubKey.toLowerCase() !== slhCred.publicKeyHex.toLowerCase()) {
+          throw new Error(
+            "Your RAM SLH-DSA-128s cold key does not match this deployed vault's onchain key. Unlock or restore this vault's Cold key first."
+          );
+        }
         const res = await executeEmergencyFreezeOnchain({
           vaultAddress: liveVault.vault as `0x${string}`,
           reason: "caldapq-ui-emergency-freeze",
@@ -1552,10 +1685,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     setFreezeBusy(true);
     setOnchainError(null);
     try {
-      if (
-        liveVault &&
-        liveVault.slhDsaPubKey.toLowerCase() === slhCred.publicKeyHex.toLowerCase()
-      ) {
+      if (liveVault) {
+        if (liveVault.slhDsaPubKey.toLowerCase() !== slhCred.publicKeyHex.toLowerCase()) {
+          throw new Error(
+            "Your RAM SLH-DSA-128s cold key does not match this deployed vault's onchain key. Unlock or restore this vault's Cold key first."
+          );
+        }
         const res = await executeUnfreezeOnchain({
           vaultAddress: liveVault.vault as `0x${string}`,
           chainId,
@@ -3872,45 +4007,33 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                     />
                   </div>
                 </div>
+                {policyError && (
+                  <div
+                    style={{
+                      marginTop: 14,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      background: "rgba(185,28,28,0.08)",
+                      border: "1px solid rgba(185,28,28,0.28)",
+                      color: "#991b1b",
+                      fontSize: 12.5,
+                    }}
+                  >
+                    {policyError}
+                  </div>
+                )}
                 <button
                   type="button"
                   className="btn btn-primary"
                   style={{ marginTop: 16 }}
-                  disabled={vaultState !== "ACTIVE"}
-                  onClick={() => {
-                    const dual = Number(dualThresholdOkb);
-                    const perTx = Number(perTxLimitOkb);
-                    const period = Number(periodLimitOkb);
-                    if (
-                      !Number.isFinite(dual) ||
-                      !Number.isFinite(perTx) ||
-                      !Number.isFinite(period) ||
-                      dual <= 0 ||
-                      perTx <= 0 ||
-                      period <= 0
-                    ) {
-                      pushToast("All spending limits must be positive numbers.");
-                      return;
-                    }
-                    if (dual > perTx || perTx > period) {
-                      pushToast(
-                        "Policy invariant violated: require Dual-Approval <= Per-Tx Cap <= 24h Bucket Cap."
-                      );
-                      return;
-                    }
-                    setPolicyVersion((v) => v + 1n);
-                    addActivity(
-                      "Updated Native OKB Policy",
-                      `Dual>${dualThresholdOkb} OKB · PerTx=${perTxLimitOkb} · 24h=${periodLimitOkb} · Policy v${(policyVersion + 1n).toString()}`,
-                      `v${(policyVersion + 1n).toString()}`,
-                      "copper"
-                    );
-                    pushToast(
-                      `Policy updated and incremented to v${(policyVersion + 1n).toString()}. Stale signatures invalidated.`
-                    );
-                  }}
+                  disabled={vaultState !== "ACTIVE" || policyUpdateBusy}
+                  onClick={() => void handleApplyNativePolicy()}
                 >
-                  Apply Policy Update (Increment Policy Version)
+                  {policyUpdateBusy
+                    ? "Signing Dual-PQ & Broadcasting..."
+                    : liveVault
+                      ? `Sign Dual-PQ & Update Policy on Chain ${chainId}`
+                      : "Save Pre-Deploy Initial Limits"}
                 </button>
               </div>
             )}
@@ -4339,11 +4462,21 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                                     type="button"
                                     className="btn btn-outline btn-sm"
                                     aria-label={`Remove Guardian ${idx + 1}`}
-                                    onClick={() =>
-                                      setGuardianRows((prev) =>
-                                        prev.filter((item) => item.id !== row.id)
-                                      )
-                                    }
+                                    onClick={() => {
+                                      const nextRows = guardianRows.filter(
+                                        (item) => item.id !== row.id
+                                      );
+                                      setGuardianRows(nextRows);
+                                      const curThresh = Number(guardianThresholdInput);
+                                      if (
+                                        Number.isFinite(curThresh) &&
+                                        curThresh > nextRows.length
+                                      ) {
+                                        setGuardianThresholdInput(
+                                          String(Math.max(1, nextRows.length))
+                                        );
+                                      }
+                                    }}
                                   >
                                     <Trash2 size={12} />
                                   </button>
