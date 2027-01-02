@@ -197,6 +197,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const [unlockPassphrase, setUnlockPassphrase] = useState("");
   const [keystoreBusy, setKeystoreBusy] = useState(false);
   const [keystoreError, setKeystoreError] = useState<string | null>(null);
+  const [confirmForget, setConfirmForget] = useState(false);
   const [keygenBusy, setKeygenBusy] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupTargetAlg, setBackupTargetAlg] = useState<"SLH-DSA-SHA2-128s" | "ML-DSA-65">(
@@ -800,6 +801,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const handleForgetLocalKeystore = async () => {
     clearLocalKeystore();
     setLocalKeystore(null);
+    setConfirmForget(false);
     setUnlockPassphrase("");
     setKeystorePassphrase("");
     setKeystoreError(null);
@@ -2528,15 +2530,36 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                         <KeyRound size={15} />
                         {keystoreBusy ? "Decrypting..." : "Unlock PQ Keys"}
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        disabled={keystoreBusy}
-                        onClick={() => void handleForgetLocalKeystore()}
-                      >
-                        <Trash2 size={13} />
-                        Forget Local Keystore
-                      </button>
+                      {!confirmForget ? (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          disabled={keystoreBusy}
+                          onClick={() => setConfirmForget(true)}
+                        >
+                          <Trash2 size={13} />
+                          Forget Local Keystore
+                        </button>
+                      ) : (
+                        <div style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={keystoreBusy}
+                            onClick={() => void handleForgetLocalKeystore()}
+                          >
+                            Confirm Forget?
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            disabled={keystoreBusy}
+                            onClick={() => setConfirmForget(false)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
                     </form>
                     {keystoreError && (
                       <div
@@ -2713,14 +2736,35 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                               {keystoreBusy ? "Encrypting..." : "Save Encrypted"}
                             </button>
                             {localKeystore && (
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                disabled={keystoreBusy}
-                                onClick={() => void handleForgetLocalKeystore()}
-                              >
-                                Forget
-                              </button>
+                              !confirmForget ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  disabled={keystoreBusy}
+                                  onClick={() => setConfirmForget(true)}
+                                >
+                                  Forget
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    disabled={keystoreBusy}
+                                    onClick={() => void handleForgetLocalKeystore()}
+                                  >
+                                    Confirm Forget?
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline btn-sm"
+                                    disabled={keystoreBusy}
+                                    onClick={() => setConfirmForget(false)}
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              )
                             )}
                           </div>
                           {keystoreError && (
