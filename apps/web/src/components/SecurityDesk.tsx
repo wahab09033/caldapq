@@ -4437,6 +4437,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                       <button
                         type="button"
                         className="btn btn-primary"
+                        style={{ maxWidth: "100%", whiteSpace: "normal", textAlign: "center" }}
                         disabled={guardianSaveBusy || vaultState !== "ACTIVE"}
                         onClick={() => void handleSaveGuardianConfigOnchain()}
                       >
@@ -4444,8 +4445,8 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
                         {guardianSaveBusy
                           ? "Signing Dual-PQ & Broadcasting..."
                           : guardianEnableToggle
-                            ? `Sign Dual-PQ & Save Guardians on Chain ${chainId}`
-                            : `Sign Dual-PQ & Disable Guardians on Chain ${chainId}`}
+                            ? `Save PQ Guardians (Chain ${chainId})`
+                            : `Disable PQ Guardians (Chain ${chainId})`}
                       </button>
                       {(!mlCred || !slhCred) && (
                         <span style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>
