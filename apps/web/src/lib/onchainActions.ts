@@ -247,7 +247,9 @@ export async function fetchHolderSbtStatus(
 async function getReadySigner(chainId: 196 | 1952) {
   const detected = getInjectedProvider();
   if (!detected) {
-    throw new Error("Connect OKX Wallet (or an EVM wallet) first to broadcast on X Layer.");
+    throw new Error(
+      "Connect a non-custodial EVM wallet (OKX Wallet, MetaMask, Rabby, Coinbase, Trust, or Phantom) first to broadcast on X Layer."
+    );
   }
   await switchToXLayerNetwork(chainId);
   const browserProvider = new BrowserProvider(detected.provider);

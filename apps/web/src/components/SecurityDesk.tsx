@@ -13,6 +13,7 @@ import {
   Layers,
   LayoutDashboard,
   Lock,
+  LogOut,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -24,6 +25,7 @@ import {
   Upload,
   UserCheck,
   Wallet,
+  X,
 } from "lucide-react";
 import { getAddress, isAddress, keccak256, parseEther } from "ethers";
 import {
@@ -56,8 +58,13 @@ import {
 import {
   ConnectedGasWallet,
   connectGasPayerWallet,
+  disconnectGasPayerWallet,
+  DiscoveredWallet,
+  discoverWallets,
   getAlreadyConnectedWallet,
   getInjectedProvider,
+  subscribeWalletDiscovery,
+  SUPPORTED_NON_CUSTODIAL_WALLETS,
   switchToXLayerNetwork,
 } from "../lib/wallet";
 import { CALDAPQ_DEPLOYMENTS } from "../lib/deployments";
@@ -167,6 +174,11 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
   const [chainId, setChainId] = useState<196 | 1952>(196);
   const [liveBlock, setLiveBlock] = useState<number | null>(null);
   const [wallet, setWallet] = useState<ConnectedGasWallet | null>(null);
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [walletConnectingId, setWalletConnectingId] = useState<string | null>(null);
+  const [discoveredWallets, setDiscoveredWallets] = useState<DiscoveredWallet[]>(() =>
+    discoverWallets()
+  );
   const [toasts, setToasts] = useState<Array<{ id: string; text: string }>>([]);
 
   // Loaded real deployed vault state (null until a real deployed CaldaPQVault is attached)
@@ -472,9 +484,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       return;
     }
     if (!wallet) {
-      const msg = "Connect OKX Wallet (top right) first before minting your Quantum-Ready SBT.";
+      const msg = "Connect a wallet (top right) first before minting your Quantum-Ready SBT.";
       setOnchainError(msg);
       pushToast(msg);
+      setWalletModalOpen(true);
       return;
     }
     if (!mlCred || !slhCred) {
@@ -518,9 +531,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       return;
     }
     if (!wallet) {
-      const msg = "Connect OKX Wallet (top right) first before upgrading your SBT.";
+      const msg = "Connect a wallet (top right) first before upgrading your SBT.";
       setOnchainError(msg);
       pushToast(msg);
+      setWalletModalOpen(true);
       return;
     }
     setOnchainError(null);
@@ -558,9 +572,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       return;
     }
     if (!wallet) {
-      const msg = "Connect OKX Wallet (top right) first to pay X Layer gas for vault deployment.";
+      const msg = "Connect a wallet (top right) first to pay X Layer gas for vault deployment.";
       setOnchainError(msg);
       pushToast(msg);
+      setWalletModalOpen(true);
       return;
     }
     if (!mlCred || !slhCred) {
@@ -604,9 +619,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       return;
     }
     if (!wallet) {
-      const msg = "Connect OKX Wallet (top right) first before depositing OKB.";
+      const msg = "Connect a wallet (top right) first before depositing OKB.";
       setOnchainError(msg);
       pushToast(msg);
+      setWalletModalOpen(true);
       return;
     }
     setOnchainError(null);
@@ -641,9 +657,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       return;
     }
     if (!wallet) {
-      const msg = "Connect OKX Wallet (top right) first to relay your PQ withdrawal onchain.";
+      const msg = "Connect a wallet (top right) first to relay your PQ withdrawal onchain.";
       setOnchainError(msg);
       pushToast(msg);
+      setWalletModalOpen(true);
       return;
     }
     if (!mlCred) {
@@ -687,10 +704,12 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     }
   };
 
-  const handleConnectWallet = async () => {
+  const handleConnectWallet = async (walletId?: string) => {
+    setWalletConnectingId(walletId || "default");
     try {
-      const info = await connectGasPayerWallet();
+      const info = await connectGasPayerWallet(walletId);
       setWallet(info);
+      setWalletModalOpen(false);
       void refreshHolderSbt(info.address, chainId);
       pushToast(
         `${info.providerLabel} connected (${shortHex(info.address)}) as gas transport only.`
@@ -703,8 +722,41 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       );
     } catch (err: any) {
       pushToast(err?.message || "Wallet connection failed.");
+    } finally {
+      setWalletConnectingId(null);
     }
   };
+
+  const handleDisconnectWallet = () => {
+    const prevLabel = wallet?.providerLabel || "Wallet";
+    disconnectGasPayerWallet();
+    setWallet(null);
+    setSbtStatus(null);
+    setWalletModalOpen(false);
+    pushToast(`Disconnected ${prevLabel}.`);
+  };
+
+  // Subscribe to EIP-6963 multi-wallet announcements
+  useEffect(() => {
+    const refreshList = () => setDiscoveredWallets(discoverWallets());
+    refreshList();
+    const unsub = subscribeWalletDiscovery(refreshList);
+    const t = window.setTimeout(refreshList, 350);
+    return () => {
+      unsub();
+      window.clearTimeout(t);
+    };
+  }, []);
+
+  // Close wallet modal cleanly on Escape
+  useEffect(() => {
+    if (!walletModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setWalletModalOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [walletModalOpen]);
 
   const handleSwitchChain = async (nextChain: 196 | 1952) => {
     if (nextChain !== chainId) {
@@ -783,7 +835,7 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chainId]);
+  }, [chainId, wallet?.walletId]);
 
   // Restore last attached public vault address on mount or chain switch (public onchain address only)
   useEffect(() => {
@@ -903,9 +955,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     // If a real live vault is attached, ALWAYS broadcast Dual-PQ changeAssetPolicy() onchain (never fake a local bump!)
     if (liveVault) {
       if (!wallet) {
-        const msg = "Connect OKX Wallet (top right) first to update spending policy onchain.";
+        const msg = "Connect a wallet (top right) first to update spending policy onchain.";
         setPolicyError(msg);
         pushToast(msg);
+        setWalletModalOpen(true);
         return;
       }
       if (!mlCred || !slhCred) {
@@ -1036,9 +1089,10 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       return;
     }
     if (!wallet) {
-      const msg = "Connect OKX Wallet (top right) first to save PQ Guardians onchain.";
+      const msg = "Connect a wallet (top right) first to save PQ Guardians onchain.";
       setGuardianError(msg);
       pushToast(msg);
+      setWalletModalOpen(true);
       return;
     }
     if (!mlCred || !slhCred) {
@@ -1714,7 +1768,8 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
       // If a real live vault is attached, NEVER silently spoof local freeze state on key mismatch!
       if (liveVault) {
         if (!wallet) {
-          throw new Error("Connect OKX Wallet (top right) first to broadcast Cold Freeze onchain.");
+          setWalletModalOpen(true);
+          throw new Error("Connect a wallet (top right) first to broadcast Cold Freeze onchain.");
         }
         if (liveVault.slhDsaPubKey.toLowerCase() !== slhCred.publicKeyHex.toLowerCase()) {
           throw new Error(
@@ -1785,7 +1840,8 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
     try {
       if (liveVault) {
         if (!wallet) {
-          throw new Error("Connect OKX Wallet (top right) first to broadcast Unfreeze onchain.");
+          setWalletModalOpen(true);
+          throw new Error("Connect a wallet (top right) first to broadcast Unfreeze onchain.");
         }
         if (liveVault.slhDsaPubKey.toLowerCase() !== slhCred.publicKeyHex.toLowerCase()) {
           throw new Error(
@@ -2068,13 +2124,16 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
             <button
               type="button"
               className="btn btn-outline btn-sm"
-              title="Optional: OKX Wallet or any EVM wallet pays OKB gas only for onchain writes. All 4D scans are 100% free and read-only."
-              onClick={() => void handleConnectWallet()}
+              title="Optional: Connect OKX Wallet, MetaMask, Rabby, Coinbase, Trust, Phantom, or any non-custodial EVM wallet to pay X Layer gas. All 4D scans are 100% free."
+              onClick={() => {
+                setDiscoveredWallets(discoverWallets());
+                setWalletModalOpen(true);
+              }}
             >
               <Wallet size={14} />
               {wallet
                 ? `${shortHex(wallet.address, 6, 4)} · ${wallet.providerLabel}`
-                : "Connect OKX Wallet"}
+                : "Connect Wallet"}
             </button>
           </div>
         </header>
@@ -5167,6 +5226,266 @@ export const SecurityDesk: React.FC<SecurityDeskProps> = ({
           </button>
         ))}
       </nav>
+
+      {/* Non-Custodial Multi-Wallet Selector Modal (EIP-6963 + Injected EVM) */}
+      {walletModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connect Non-Custodial EVM Wallet"
+          onClick={() => setWalletModalOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 80,
+            background: "rgba(17, 15, 14, 0.48)",
+            backdropFilter: "blur(8px)",
+            WebkitBackdropFilter: "blur(8px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            className="glass-panel"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: 460,
+              maxHeight: "88vh",
+              overflowY: "auto",
+              padding: 22,
+              background: "rgba(247, 243, 236, 0.96)",
+              border: "1px solid rgba(17, 15, 14, 0.14)",
+              boxShadow: "0 24px 60px rgba(17, 15, 14, 0.24)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "flex-start",
+                gap: 12,
+                marginBottom: 14,
+              }}
+            >
+              <div>
+                <h2 className="serif" style={{ fontSize: 22, margin: 0 }}>
+                  {wallet ? "Connected Gas-Payer Wallet" : "Connect Non-Custodial Wallet"}
+                </h2>
+                <p className="field-desc" style={{ marginTop: 4 }}>
+                  Any EVM non-custodial wallet works on X Layer (Chain {chainId}). Pays OKB gas
+                  only; all ML-DSA-65 + SLH-DSA-128s signing stays in client RAM.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                aria-label="Close wallet selector"
+                onClick={() => setWalletModalOpen(false)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {wallet && (
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 12,
+                  background: "rgba(30, 115, 70, 0.08)",
+                  border: "1px solid rgba(30, 115, 70, 0.28)",
+                  marginBottom: 14,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "var(--ink)" }}>
+                    {wallet.providerLabel}
+                  </div>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--ink-soft)", marginTop: 2 }}>
+                    {shortHex(wallet.address, 10, 6)} · Chain {wallet.chainId} · {wallet.balanceOkb} OKB
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={handleDisconnectWallet}
+                >
+                  <LogOut size={13} /> Disconnect
+                </button>
+              </div>
+            )}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div
+                className="mono"
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: "var(--ink-soft)",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.04em",
+                }}
+              >
+                Detected in Browser ({discoveredWallets.length})
+              </div>
+
+              {discoveredWallets.length === 0 ? (
+                <div
+                  style={{
+                    padding: 12,
+                    borderRadius: 12,
+                    background: "rgba(255,255,255,0.72)",
+                    border: "1px solid var(--border)",
+                    fontSize: 12.5,
+                    color: "var(--ink-soft)",
+                  }}
+                >
+                  No browser wallet extension detected yet. Install any non-custodial X Layer EVM
+                  wallet below, then refresh. (4D scanning and local PQ keygen work without any
+                  wallet.)
+                </div>
+              ) : (
+                discoveredWallets.map((w) => {
+                  const isActive = wallet?.walletId === w.id;
+                  const isBusy = walletConnectingId === w.id;
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      disabled={Boolean(walletConnectingId)}
+                      onClick={() => void handleConnectWallet(w.id)}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        padding: "11px 14px",
+                        borderRadius: 12,
+                        background: isActive
+                          ? "rgba(223, 162, 111, 0.16)"
+                          : "rgba(255, 255, 255, 0.85)",
+                        border: isActive
+                          ? "1px solid rgba(184, 93, 50, 0.45)"
+                          : "1px solid var(--border)",
+                        cursor: "pointer",
+                        textAlign: "left",
+                      }}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        {w.icon ? (
+                          <img
+                            src={w.icon}
+                            alt={w.name}
+                            width={24}
+                            height={24}
+                            style={{ borderRadius: 6, objectFit: "contain" }}
+                          />
+                        ) : (
+                          <span
+                            style={{
+                              width: 24,
+                              height: 24,
+                              borderRadius: 6,
+                              background: "rgba(17, 15, 14, 0.08)",
+                              display: "grid",
+                              placeItems: "center",
+                            }}
+                          >
+                            <Wallet size={14} color="#110f0e" />
+                          </span>
+                        )}
+                        <span style={{ fontWeight: 600, fontSize: 13.5, color: "var(--ink)" }}>
+                          {w.name}
+                        </span>
+                      </span>
+
+                      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        {w.recommended && (
+                          <span className="badge badge-copper">X Layer Native</span>
+                        )}
+                        <span className={isActive ? "badge badge-emerald" : "badge badge-unknown"}>
+                          {isBusy ? "Connecting..." : isActive ? "Active" : "Connect"}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+
+              {/* Catalog of other popular X Layer-compatible non-custodial wallets not yet detected */}
+              {(() => {
+                const detectedNames = new Set(
+                  discoveredWallets.map((d) => d.name.toLowerCase().replace(/[^a-z0-9]/g, ""))
+                );
+                const detectedRdns = new Set(discoveredWallets.map((d) => d.rdns.toLowerCase()));
+                const remaining = SUPPORTED_NON_CUSTODIAL_WALLETS.filter(
+                  (item) =>
+                    !detectedNames.has(item.name.toLowerCase().replace(/[^a-z0-9]/g, "")) &&
+                    !item.rdnsHints.some((r) => detectedRdns.has(r))
+                );
+                if (remaining.length === 0) return null;
+                return (
+                  <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div
+                      className="mono"
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: "var(--ink-soft)",
+                        textTransform: "uppercase",
+                        letterSpacing: "0.04em",
+                      }}
+                    >
+                      Also Compatible With X Layer (Install Extension)
+                    </div>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fill, minmax(185px, 1fr))",
+                        gap: 6,
+                      }}
+                    >
+                      {remaining.map((item) => (
+                        <a
+                          key={item.id}
+                          href={item.installUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            padding: "8px 11px",
+                            borderRadius: 10,
+                            background: "rgba(255,255,255,0.58)",
+                            border: "1px solid var(--border)",
+                            textDecoration: "none",
+                            color: "var(--ink)",
+                            fontSize: 12.5,
+                          }}
+                        >
+                          <span style={{ fontWeight: 600 }}>{item.name}</span>
+                          <span className="mono" style={{ fontSize: 12, color: "var(--copper)" }}>
+                            Get -&gt;
+                          </span>
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Non-blocking Toast Stack */}
       <div className="toast-stack" aria-live="polite">
